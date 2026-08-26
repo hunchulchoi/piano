@@ -1,0 +1,9 @@
+node_modules
+.next
+.DS_Store
+.env
+.env.local
+*.log
+apps/web/node_modules
+apps/web/.next
+supabase/.temp

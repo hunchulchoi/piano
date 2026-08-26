@@ -1,0 +1,9 @@
+{
+  "name": "Pianist Are Here",
+  "short_name": "Piano",
+  "start_url": "/today",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#5b21b6",
+  "lang": "ko"
+}

@@ -1,0 +1,9 @@
+{
+  "name": "piano-academy",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix apps/web run dev",
+    "test": "npm --prefix apps/web test",
+    "build": "npm --prefix apps/web run build"
+  }
+}
