@@ -5,35 +5,49 @@
 ## Quick start
 
 ```bash
-cp .env.example .env   # 값 채움
+cp .env.example .env   # DATABASE_URL, SESSION_SECRET 채움
+npm run db:migrate
 cd apps/web && npm i
 npm test               # 루트에서도 가능
 npm run dev            # http://localhost:3000
 ```
 
+`NEXT_PUBLIC_USE_DB=1`이면 Postgres. 없으면 in-memory `DemoStore`.
+
 데모 로그인:
-- 강사 `yuna` / `yuna`
+- 강사 `yuna` / `yuna` (또는 `yuna1234`)
 - 원장 `director` / `director`
 
 ## Env (루트 `.env`)
 
 | 키 | 용도 |
 |---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | 브라우저 클라이언트 |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | 브라우저 클라이언트 |
-| `SUPABASE_SECRET_KEY` | 서버만 (`/api/bootstrap`). **`NEXT_PUBLIC_` 금지** |
+| `NEXT_PUBLIC_USE_DB` | `1`이면 원격 Postgres 모드 |
+| `DATABASE_URL` | Postgres 연결 (서버만) |
+| `SESSION_SECRET` | 세션 쿠키 HMAC (서버만) |
+| `POSTGRES_*` | Compose/로컬 DB 편의 변수 |
 
-env 없으면 in-memory `DemoStore`로 동작.
+## Docker Compose
+
+```bash
+docker compose up --build
+```
+
+`db`(Postgres 16) + `web`. 포트: `PORT=8080 docker compose up --build`.
+
+```bash
+docker compose down
+```
 
 ## DB
 
-`supabase/migrations/*.sql` 시간순 적용 (CLI 또는 SQL Editor).
-
 ```bash
-npx supabase db query --linked -f supabase/migrations/<file>.sql
+npm run db:migrate
 ```
 
-첫 원장 로그인 시 `/api/bootstrap`이 데모 auth 유저 생성.
+스키마: `db/migrations/20260908100000_init.sql`.
+
+첫 로그인 시 `/api/bootstrap`이 데모 profiles(비밀번호 해시) 생성. 학생 시드는 로그인 후 자동.
 
 ## Docs
 
@@ -43,6 +57,7 @@ npx supabase db query --linked -f supabase/migrations/<file>.sql
 | [docs/architecture.md](docs/architecture.md) | 스택·도메인·스키마 |
 | [docs/design/](docs/design/) | UI 시안 |
 | [docs/archive/](docs/archive/) | 초기 설계 초안 |
+| [docs/superpowers/specs/2026-09-08-supabase-to-postgres-design.md](docs/superpowers/specs/2026-09-08-supabase-to-postgres-design.md) | Postgres 전환 설계 |
 
 ## Repo
 

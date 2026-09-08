@@ -1,17 +1,15 @@
 "use client";
 
 import { createEmptyStore, createSeededStore, DemoStore, todayIso } from "@/lib/store/demo-store";
-import {
-  authPassword,
-  getSupabase,
-  isRemoteDb,
-} from "@/lib/supabase/client";
+import { isRemoteDb } from "@/lib/db/config";
 import {
   bootstrapAuth,
+  fetchMe,
+  logoutRemote,
   persistMutation,
   pullStore,
   seedIfEmpty,
-} from "@/lib/supabase/sync";
+} from "@/lib/db/sync";
 import type { Profile } from "@/lib/types";
 import {
   createContext,
@@ -38,6 +36,7 @@ const MUTATIONS = new Set([
   "removeSchedule",
   "updateSchedule",
   "updateAcademySettings",
+  "updateProfileName",
 ]);
 
 function wrapStore(
@@ -70,6 +69,7 @@ type AppContextValue = {
   version: number;
   login: (loginId: string, password: string) => Promise<boolean>;
   logout: () => void;
+  updateMyName: (name: string) => { ok: true } | { ok: false; reason: string };
   bump: () => void;
 };
 
@@ -87,21 +87,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
   const refresh = useCallback(async () => {
-    const client = getSupabase();
-    if (!client) return;
-    const err = await pullStore(inner.current, client);
+    if (!remote) return null;
+    const err = await pullStore(inner.current);
     if (err) setRemoteError(err);
     else setRemoteError(null);
     bump();
-  }, [bump]);
+    return err;
+  }, [bump, remote]);
 
   const store = useMemo(
     () =>
       wrapStore(inner.current, (name, args, result) => {
         bump();
-        const client = getSupabase();
-        if (!client || !remote) return;
-        void persistMutation(client, name, args, result).then(async (err) => {
+        if (!remote) return;
+        void persistMutation(name, args, result).then(async (err) => {
           if (err) setRemoteError(err);
           await refresh();
         });
@@ -112,20 +111,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void (async () => {
       if (remote) {
-        const client = getSupabase();
-        if (client) {
-          const { data } = await client.auth.getSession();
-          if (data.session) {
-            await refresh();
-            const uid = data.session.user.id;
-            const profile = inner.current.profile(uid);
-            if (profile) {
-              setUser({
-                ...profile,
-                loginId: data.session.user.email ?? profile.loginId,
-              });
-            }
-          }
+        const me = await fetchMe();
+        if (me) {
+          await refresh();
+          const profile = inner.current.profile(me.id) ?? me;
+          setUser({ ...profile, loginId: me.loginId });
         }
       } else {
         const raw = window.sessionStorage.getItem(SESSION_KEY);
@@ -138,27 +128,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (loginId: string, password: string) => {
       if (remote) {
-        const client = getSupabase();
-        if (!client) return false;
+        const { authPassword } = await import("@/lib/db/config");
         const mapped = authPassword(loginId, password);
-        const boot = await bootstrapAuth(client, loginId, mapped);
+        const boot = await bootstrapAuth(loginId, mapped);
         if (!boot.ok) {
           setRemoteError(boot.reason);
           return false;
         }
         await refresh();
-        const seedErr = await seedIfEmpty(inner.current, client, {
+        const seedErr = await seedIfEmpty(inner.current, {
           loginId,
           password: mapped,
         });
         if (seedErr) setRemoteError(seedErr);
-        await refresh();
-        const { data } = await client.auth.getUser();
-        const uid = data.user?.id;
-        if (!uid) return false;
-        const profile = inner.current.profile(uid);
+        const refreshError = await refresh();
+        const me = await fetchMe();
+        if (!me) {
+          setRemoteError(refreshError ?? "session missing after login");
+          return false;
+        }
+        const profile = inner.current.profile(me.id);
         if (!profile) {
-          setRemoteError("profile missing — SQL 마이그레이션을 실행하세요");
+          setRemoteError(
+            refreshError ?? "profile missing — bootstrap demo users first",
+          );
           return false;
         }
         setUser({ ...profile, loginId });
@@ -176,8 +169,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     window.sessionStorage.removeItem(SESSION_KEY);
     setUser(null);
-    if (remote) void getSupabase()?.auth.signOut();
+    if (remote) void logoutRemote();
   }, [remote]);
+
+  const updateMyName = useCallback(
+    (name: string) => {
+      if (!user) return { ok: false as const, reason: "not_found" };
+      const result = store.updateProfileName(user.id, name);
+      if (!result.ok) return result;
+      setUser((current) =>
+        current ? { ...current, name: result.profile.name } : current,
+      );
+      return { ok: true as const };
+    },
+    [store, user],
+  );
 
   const value = useMemo(
     () => ({
@@ -189,9 +195,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       version,
       login,
       logout,
+      updateMyName,
       bump,
     }),
-    [store, user, ready, remote, remoteError, version, login, logout, bump],
+    [store, user, ready, remote, remoteError, version, login, logout, updateMyName, bump],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

@@ -3,8 +3,8 @@
 ## Stack
 
 - **apps/web:** Next.js App Router, Tailwind, Vitest, Lucide, Sonner
-- **상태:** `DemoStore` (in-memory) + optional Supabase sync
-- **인증:** Supabase Auth (원격) / 로컬 데모 프로필
+- **상태:** `DemoStore` (in-memory) + optional Postgres sync via Next API
+- **인증:** httpOnly 세션 쿠키 (`piano_session`) + `profiles.password_hash` / 로컬 데모 프로필
 
 ## Domain rules
 
@@ -18,7 +18,7 @@
 ## Main tables
 
 ```
-profiles          id, role, name
+profiles          id, login_id, password_hash, role, name
 students          id, name, phone, guardian_phone, photo_url, memo,
                   teacher_id, status
 passes            id, student_id, teacher_id, months, total_lessons,
@@ -27,18 +27,20 @@ passes            id, student_id, teacher_id, months, total_lessons,
 lessons           id, pass_id, student_id, teacher_id, taught_at,
                   kind, status, content, note
 holds             id, pass_id, days, start_on, end_on, created_by
-schedules         id, student_id, weekday, start_time, room, active
+schedules         id, student_id, teacher_id, weekday, start_time, room, active
 academy_settings  rooms, fees, open_weekdays
 ```
 
-마이그레이션: `supabase/migrations/` (시간순).
+마이그레이션: `db/migrations/` (`npm run db:migrate`).
 
 ## Notable app modules
 
 | Path | Role |
 |---|---|
 | `lib/store/demo-store.ts` | 명령·조회 |
-| `lib/supabase/sync.ts` | pull / persist |
+| `lib/db/sync.ts` | 클라 pull / persist (fetch) |
+| `lib/db/pull.ts` / `persist.ts` | 서버 동기화 |
+| `lib/db/session.ts` | 세션 쿠키 |
 | `lib/schedule-draft.ts` | 요일 일괄·공통 시간 동기화 |
 | `lib/photo.ts` | 사진 리사이즈·JPEG 압축 |
 | `components/plus-one-provider.tsx` | `+1` 수업내용·비고 다이얼로그 |
