@@ -73,30 +73,20 @@ export async function persistMutation(
       if (!p) return "no pass result";
       const denied = await assertStudentAccess(actor, p.studentId);
       if (denied) return denied;
-      const { rows } = await pool.query<{ id: string; teacher_id: string }>(
-        `select id, teacher_id from students where id = $1`,
-        [p.studentId],
-      );
-      const student = rows[0];
-      if (!student) return "no_student";
       await pool.query(
-        `insert into passes (
-          id, student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
-          paid_amount, pay_method, memo, status
-        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `select * from create_pass(
+           $1::uuid, $2::uuid, $3::int, $4::date, $5::int, $6, $7, $8::date, $9::int
+         )`,
         [
-          p.id,
+          actor.userId,
           p.studentId,
-          student.teacher_id,
           p.months,
-          p.totalLessons,
           p.paidOn,
-          p.startOn,
-          p.endOn,
           p.paidAmount,
-          p.payMethod,
           p.memo,
-          p.status,
+          p.payMethod,
+          p.startOn,
+          p.totalLessons,
         ],
       );
       return null;
@@ -162,27 +152,37 @@ export async function persistMutation(
       return null;
     }
     if (name === "removeSchedule") {
-      const { rows } = await pool.query<{ student_id: string }>(
-        `select student_id from schedules where id = $1`,
-        [args[0]],
-      );
+      const { rows } = await pool.query<{
+        student_id: string;
+        teacher_id: string;
+      }>(`select student_id, teacher_id from schedules where id = $1`, [
+        args[0],
+      ]);
       const schedule = rows[0];
       if (!schedule) return "no_schedule";
       const denied = await assertStudentAccess(actor, schedule.student_id);
       if (denied) return denied;
+      if (actor.role !== "director" && schedule.teacher_id !== actor.userId) {
+        return "forbidden";
+      }
       await pool.query(`delete from schedules where id = $1`, [args[0]]);
       return null;
     }
     if (name === "updateSchedule") {
       const resultOk = result as { ok: true; schedule: Schedule };
-      const { rows } = await pool.query<{ student_id: string; teacher_id: string }>(
-        `select student_id, teacher_id from schedules where id = $1`,
-        [args[0]],
-      );
+      const { rows } = await pool.query<{
+        student_id: string;
+        teacher_id: string;
+      }>(`select student_id, teacher_id from schedules where id = $1`, [
+        args[0],
+      ]);
       const schedule = rows[0];
       if (!schedule) return "no_schedule";
       const denied = await assertStudentAccess(actor, schedule.student_id);
       if (denied) return denied;
+      if (actor.role !== "director" && schedule.teacher_id !== actor.userId) {
+        return "forbidden";
+      }
       let teacherId = schedule.teacher_id;
       if (resultOk.schedule.teacherId !== schedule.teacher_id) {
         if (actor.role !== "director") return "forbidden";

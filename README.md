@@ -30,11 +30,11 @@ npm run dev            # http://localhost:3000
 
 ## Docker Compose
 
+`docker compose up --build` runs `db` → `migrate` → `web`.
+
 ```bash
 docker compose up --build
 ```
-
-`db`(Postgres 16) + `web`. 포트: `PORT=8080 docker compose up --build`.
 
 ```bash
 docker compose down
