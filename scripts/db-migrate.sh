@@ -1,15 +1,15 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Apply pending db/migrations/*.sql via node+pg (tracks schema_migrations).
-set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ -f "$ROOT/.env" ]]; then
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+if [ -f "$ROOT/.env" ]; then
   set -a
   # shellcheck disable=SC1091
-  source "$ROOT/.env"
+  . "$ROOT/.env"
   set +a
 fi
 : "${DATABASE_URL:?DATABASE_URL required}"
-if [[ ! -d "$ROOT/apps/web/node_modules/pg" ]]; then
+if [ ! -d "$ROOT/apps/web/node_modules/pg" ]; then
   echo "install apps/web deps first: cd apps/web && npm i" >&2
   exit 1
 fi

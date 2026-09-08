@@ -22,7 +22,7 @@ services:
       - ./:/app
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
-    command: ["sh", "-c", "npm i --omit=dev && cd /app && bash scripts/db-migrate.sh"]
+    command: ["sh", "-c", "npm i --omit=dev && cd /app && sh scripts/db-migrate.sh"]
     depends_on:
       db:
         condition: service_healthy
