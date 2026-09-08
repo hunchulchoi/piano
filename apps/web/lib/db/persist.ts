@@ -73,6 +73,17 @@ export async function persistMutation(
       if (!p) return "no pass result";
       const denied = await assertStudentAccess(actor, p.studentId);
       if (denied) return denied;
+      const months = p.months;
+      if (![1, 2, 3, 6, 12].includes(months)) return "bad_months";
+      const payMethod = p.payMethod === "cash" ? "cash" : "card";
+      const totalLessons =
+        Number.isFinite(p.totalLessons) && p.totalLessons > 0
+          ? Math.floor(p.totalLessons)
+          : months * 4;
+      const paidAmount =
+        Number.isFinite(p.paidAmount) && p.paidAmount >= 0
+          ? Math.floor(p.paidAmount)
+          : 0;
       await pool.query(
         `select * from create_pass(
            $1::uuid, $2::uuid, $3::int, $4::date, $5::int, $6, $7, $8::date, $9::int
@@ -80,13 +91,13 @@ export async function persistMutation(
         [
           actor.userId,
           p.studentId,
-          p.months,
+          months,
           p.paidOn,
-          p.paidAmount,
-          p.memo,
-          p.payMethod,
+          paidAmount,
+          String(p.memo ?? ""),
+          payMethod,
           p.startOn,
-          p.totalLessons,
+          totalLessons,
         ],
       );
       return null;
