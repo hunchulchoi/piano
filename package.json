@@ -5,6 +5,6 @@
     "dev": "npm --prefix apps/web run dev",
     "test": "npm --prefix apps/web test",
     "build": "npm --prefix apps/web run build",
-    "db:migrate": "bash scripts/db-migrate.sh"
+    "db:migrate": "sh scripts/db-migrate.sh"
   }
 }
