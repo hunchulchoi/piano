@@ -3,6 +3,7 @@
 import { createEmptyStore, createSeededStore, DemoStore, todayIso } from "@/lib/store/demo-store";
 import { isRemoteDb } from "@/lib/db/config";
 import {
+  UnauthorizedError,
   bootstrapAuth,
   fetchMe,
   logoutRemote,
@@ -86,26 +87,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
+  const clearRemoteSession = useCallback(() => {
+    setUser(null);
+    setRemoteError("unauthorized");
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!remote) return null;
-    const err = await pullStore(inner.current);
-    if (err) setRemoteError(err);
-    else setRemoteError(null);
-    bump();
-    return err;
-  }, [bump, remote]);
+    try {
+      const err = await pullStore(inner.current);
+      if (err) setRemoteError(err);
+      else setRemoteError(null);
+      bump();
+      return err;
+    } catch (e) {
+      if (e instanceof UnauthorizedError) {
+        clearRemoteSession();
+        return "unauthorized";
+      }
+      throw e;
+    }
+  }, [bump, clearRemoteSession, remote]);
 
   const store = useMemo(
     () =>
       wrapStore(inner.current, (name, args, result) => {
         bump();
         if (!remote) return;
-        void persistMutation(name, args, result).then(async (err) => {
-          if (err) setRemoteError(err);
-          await refresh();
-        });
+        void persistMutation(name, args, result)
+          .then(async (err) => {
+            if (err) setRemoteError(err);
+            await refresh();
+          })
+          .catch((e) => {
+            if (e instanceof UnauthorizedError) clearRemoteSession();
+            else setRemoteError(e instanceof Error ? e.message : "mutate failed");
+          });
       }),
-    [bump, refresh, remote],
+    [bump, clearRemoteSession, refresh, remote],
   );
 
   useEffect(() => {
@@ -136,11 +155,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return false;
         }
         await refresh();
-        const seedErr = await seedIfEmpty(inner.current, {
-          loginId,
-          password: mapped,
-        });
-        if (seedErr) setRemoteError(seedErr);
+        const seedErr = await seedIfEmpty();
+        if (seedErr) {
+          setRemoteError(seedErr);
+          return false;
+        }
         const refreshError = await refresh();
         const me = await fetchMe();
         if (!me) {

@@ -6,9 +6,10 @@
 
 ```bash
 cp .env.example .env   # DATABASE_URL, SESSION_SECRET 채움
-npm run db:migrate
 cd apps/web && npm i
-npm test               # 루트에서도 가능
+cd ../..
+npm run db:migrate
+npm test
 npm run dev            # http://localhost:3000
 ```
 

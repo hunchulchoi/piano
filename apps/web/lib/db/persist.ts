@@ -9,6 +9,18 @@ function pgError(e: unknown): string {
   return "db error";
 }
 
+async function assertStudentAccess(
+  actor: SessionUser,
+  studentId: string,
+): Promise<string | null> {
+  if (actor.role === "director") return null;
+  const { rows } = await getPool().query<{ ok: boolean }>(
+    `select public.can_access_student($1::uuid, $2::uuid) as ok`,
+    [actor.userId, studentId],
+  );
+  return rows[0]?.ok ? null : "forbidden";
+}
+
 export async function persistMutation(
   actor: SessionUser,
   name: string,
@@ -59,6 +71,14 @@ export async function persistMutation(
       const created = result as { ok: true; pass: Pass } | undefined;
       const p = created?.pass;
       if (!p) return "no pass result";
+      const denied = await assertStudentAccess(actor, p.studentId);
+      if (denied) return denied;
+      const { rows } = await pool.query<{ id: string; teacher_id: string }>(
+        `select id, teacher_id from students where id = $1`,
+        [p.studentId],
+      );
+      const student = rows[0];
+      if (!student) return "no_student";
       await pool.query(
         `insert into passes (
           id, student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
@@ -67,7 +87,7 @@ export async function persistMutation(
         [
           p.id,
           p.studentId,
-          p.teacherId,
+          student.teacher_id,
           p.months,
           p.totalLessons,
           p.paidOn,
@@ -83,6 +103,9 @@ export async function persistMutation(
     }
     if (name === "addStudent") {
       const created = result as Student;
+      if (actor.role !== "director" && created.teacherId !== actor.userId) {
+        return "forbidden";
+      }
       await pool.query(
         `insert into students (
           id, name, phone, guardian_phone, photo_url, memo, teacher_id, status
@@ -102,6 +125,18 @@ export async function persistMutation(
     }
     if (name === "addSchedule") {
       const created = result as Schedule;
+      const denied = await assertStudentAccess(actor, created.studentId);
+      if (denied) return denied;
+      const { rows } = await pool.query<{ teacher_id: string }>(
+        `select teacher_id from students where id = $1`,
+        [created.studentId],
+      );
+      const student = rows[0];
+      if (!student) return "no_student";
+      const teacherId =
+        actor.role === "director"
+          ? created.teacherId || student.teacher_id
+          : actor.userId;
       await pool.query(
         `insert into schedules (
           id, student_id, teacher_id, weekday, start_time, room, active
@@ -109,7 +144,7 @@ export async function persistMutation(
         [
           created.id,
           created.studentId,
-          created.teacherId,
+          teacherId,
           created.weekday,
           created.startTime,
           created.room,
@@ -119,25 +154,47 @@ export async function persistMutation(
       return null;
     }
     if (name === "assignTeacher") {
-      await pool.query(`update students set teacher_id = $2, updated_at = now() where id = $1`, [
-        args[0],
-        args[1],
-      ]);
+      if (actor.role !== "director") return "forbidden";
+      await pool.query(
+        `update students set teacher_id = $2, updated_at = now() where id = $1`,
+        [args[0], args[1]],
+      );
       return null;
     }
     if (name === "removeSchedule") {
+      const { rows } = await pool.query<{ student_id: string }>(
+        `select student_id from schedules where id = $1`,
+        [args[0]],
+      );
+      const schedule = rows[0];
+      if (!schedule) return "no_schedule";
+      const denied = await assertStudentAccess(actor, schedule.student_id);
+      if (denied) return denied;
       await pool.query(`delete from schedules where id = $1`, [args[0]]);
       return null;
     }
     if (name === "updateSchedule") {
       const resultOk = result as { ok: true; schedule: Schedule };
+      const { rows } = await pool.query<{ student_id: string; teacher_id: string }>(
+        `select student_id, teacher_id from schedules where id = $1`,
+        [args[0]],
+      );
+      const schedule = rows[0];
+      if (!schedule) return "no_schedule";
+      const denied = await assertStudentAccess(actor, schedule.student_id);
+      if (denied) return denied;
+      let teacherId = schedule.teacher_id;
+      if (resultOk.schedule.teacherId !== schedule.teacher_id) {
+        if (actor.role !== "director") return "forbidden";
+        teacherId = resultOk.schedule.teacherId;
+      }
       await pool.query(
         `update schedules set start_time = $2::time, room = $3, teacher_id = $4 where id = $1`,
         [
           args[0],
           resultOk.schedule.startTime,
           resultOk.schedule.room,
-          resultOk.schedule.teacherId,
+          teacherId,
         ],
       );
       return null;
@@ -156,8 +213,9 @@ export async function persistMutation(
     }
     if (name === "updateAcademySettings") {
       if (actor.role !== "director") return "forbidden";
-      const settings = (result as { ok: true; settings: AcademySettings } | undefined)
-        ?.settings;
+      const settings = (
+        result as { ok: true; settings: AcademySettings } | undefined
+      )?.settings;
       if (!settings) return "no settings result";
       await pool.query(
         `insert into academy_settings (id, rooms, fees, open_weekdays, updated_at)
@@ -171,7 +229,7 @@ export async function persistMutation(
       );
       return null;
     }
-    return null;
+    return `unknown mutation: ${name}`;
   } catch (e) {
     return pgError(e);
   }

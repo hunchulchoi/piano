@@ -118,6 +118,23 @@ describe("DemoStore", () => {
     expect(result).toEqual({ ok: false, reason: "forbidden" });
   });
 
+  test("substitute teacher completes a lesson assigned on the schedule", () => {
+    const { store, yuna, other, student, pass } = setup();
+    if (!pass.ok) throw new Error("pass");
+    store.addSchedule({
+      studentId: student.id,
+      teacherId: other.id,
+      weekday: 4,
+      startTime: "14:00",
+      room: "레슨실2",
+    });
+    const result = store.completeLesson(pass.pass.id, other.id);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("lesson");
+    expect(result.lesson.teacherId).toBe(other.id);
+    expect(store.profile(student.teacherId)?.id).toBe(yuna.id);
+  });
+
   test("teacher studentsFor only own", () => {
     const { store, yuna, other, director, student } = setup();
     store.addStudent({
@@ -224,13 +241,13 @@ describe("DemoStore", () => {
     expect(created.ok).toBe(false);
   });
 
-  test("director assignTeacher moves student and active pass", () => {
+  test("director changes the primary teacher without rewriting an existing pass", () => {
     const { store, director, yuna, other, student, pass } = setup();
     if (!pass.ok) throw new Error("pass");
     const moved = store.assignTeacher(student.id, other.id, director.id);
     expect(moved.ok).toBe(true);
     expect(store.students.find((s) => s.id === student.id)?.teacherId).toBe(other.id);
-    expect(store.passes.find((p) => p.id === pass.pass.id)?.teacherId).toBe(other.id);
+    expect(store.passes.find((p) => p.id === pass.pass.id)?.teacherId).toBe(yuna.id);
     expect(store.studentsFor(yuna.id).some((s) => s.id === student.id)).toBe(false);
     expect(store.studentsFor(other.id).some((s) => s.id === student.id)).toBe(true);
   });
@@ -268,6 +285,38 @@ describe("DemoStore", () => {
     expect(store.schedules.find((s) => s.id === sch.id)?.room).toBe("홀");
   });
 
+  test("only director changes a scheduled lesson teacher", () => {
+    const { store, director, yuna, other, student } = setup();
+    const schedule = store.schedules.find((row) => row.studentId === student.id)!;
+    expect(store.updateSchedule(schedule.id, yuna.id, { teacherId: other.id }).ok).toBe(false);
+    expect(store.updateSchedule(schedule.id, director.id, { teacherId: other.id }).ok).toBe(true);
+    expect(schedule.teacherId).toBe(other.id);
+    expect(student.teacherId).toBe(yuna.id);
+  });
+
+  test("detects teacher and room conflicts at the same weekday and time", () => {
+    const { store, yuna, other, student } = setup();
+    const existing = store.schedules.find((row) => row.studentId === student.id)!;
+    const otherStudent = store.addStudent({
+      name: "중복 학생",
+      phone: "010-0000-0000",
+      teacherId: other.id,
+    });
+    const conflicts = store.scheduleConflicts({
+      weekday: existing.weekday,
+      startTime: existing.startTime,
+      room: existing.room,
+      teacherId: yuna.id,
+    });
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({
+      studentName: student.name,
+      teacherConflict: true,
+      roomConflict: true,
+    });
+    expect(store.students).toContain(otherStudent);
+  });
+
   test("director updates academy settings", () => {
     const { store, director, yuna } = setup();
     const forbidden = store.updateAcademySettings(
@@ -287,6 +336,14 @@ describe("DemoStore", () => {
     expect(store.settings.rooms).toEqual(["홀A", "홀B"]);
     expect(store.feeForMonths(1)).toBe(150000);
     expect(store.settings.openWeekdays).toEqual([2, 4]);
+  });
+
+  test("user updates their profile name", () => {
+    const { store, yuna } = setup();
+    const updated = store.updateProfileName(yuna.id, "  김유나  ");
+    expect(updated.ok).toBe(true);
+    expect(store.profile(yuna.id)?.name).toBe("김유나");
+    expect(store.updateProfileName(yuna.id, "  ").ok).toBe(false);
   });
 
   test("addStudent stores photo and guardian phone", () => {

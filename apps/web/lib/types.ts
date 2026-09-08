@@ -61,6 +61,7 @@ export type Hold = {
 export type Schedule = {
   id: string;
   studentId: string;
+  teacherId: string;
   weekday: number;
   startTime: string;
   room: string;

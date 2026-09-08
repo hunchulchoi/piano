@@ -23,7 +23,7 @@ services:
         NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
     environment:
       NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
       SESSION_SECRET: ${SESSION_SECRET}
     ports:
       - "${PORT:-3000}:3000"

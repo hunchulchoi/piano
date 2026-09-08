@@ -78,6 +78,19 @@ export class DemoStore {
     return feeForMonths(this.settings, months);
   }
 
+  updateProfileName(
+    profileId: string,
+    name: string,
+  ): { ok: true; profile: Profile } | { ok: false; reason: "not_found" | "invalid" } {
+    const profile = this.profiles.find((p) => p.id === profileId);
+    const trimmed = name.trim();
+    if (!profile) return { ok: false, reason: "not_found" };
+    if (!trimmed) return { ok: false, reason: "invalid" };
+    profile.name = trimmed;
+    const { password: _pw, ...publicProfile } = profile;
+    return { ok: true, profile: publicProfile };
+  }
+
   updateAcademySettings(
     next: AcademySettings,
     actorId: string,
@@ -174,14 +187,6 @@ export class DemoStore {
     );
     if (!teacher) return { ok: false, reason: "no_teacher" };
     student.teacherId = teacherId;
-    for (const pass of this.passes) {
-      if (
-        pass.studentId === studentId &&
-        (pass.status === "active" || pass.status === "held")
-      ) {
-        pass.teacherId = teacherId;
-      }
-    }
     return { ok: true, student };
   }
 
@@ -202,6 +207,7 @@ export class DemoStore {
 
   addSchedule(input: {
     studentId: string;
+    teacherId?: string;
     weekday: number;
     startTime: string;
     room: string;
@@ -210,15 +216,41 @@ export class DemoStore {
       id: id("sch"),
       active: true,
       ...input,
+      teacherId:
+        input.teacherId ??
+        this.students.find((student) => student.id === input.studentId)?.teacherId ??
+        "",
     };
     this.schedules.push(schedule);
     return schedule;
   }
 
+  scheduleConflicts(
+    candidate: Pick<Schedule, "weekday" | "startTime" | "room" | "teacherId">,
+    excludeScheduleId?: string,
+  ) {
+    return this.schedules
+      .filter(
+        (schedule) =>
+          schedule.active &&
+          schedule.id !== excludeScheduleId &&
+          schedule.weekday === candidate.weekday &&
+          schedule.startTime === candidate.startTime &&
+          (schedule.teacherId === candidate.teacherId || schedule.room === candidate.room),
+      )
+      .map((schedule) => ({
+        schedule,
+        studentName:
+          this.students.find((student) => student.id === schedule.studentId)?.name ?? "학생",
+        teacherConflict: schedule.teacherId === candidate.teacherId,
+        roomConflict: schedule.room === candidate.room,
+      }));
+  }
+
   updateSchedule(
     scheduleId: string,
     actorId: string,
-    patch: { startTime?: string; room?: string },
+    patch: { startTime?: string; room?: string; teacherId?: string },
   ): { ok: true; schedule: Schedule } | { ok: false; reason: string } {
     const schedule = this.schedules.find((s) => s.id === scheduleId);
     if (!schedule) return { ok: false, reason: "no_schedule" };
@@ -229,6 +261,17 @@ export class DemoStore {
     }
     if (patch.startTime !== undefined) schedule.startTime = patch.startTime;
     if (patch.room !== undefined) schedule.room = patch.room.trim() || schedule.room;
+    if (patch.teacherId !== undefined) {
+      const actor = this.profiles.find((profile) => profile.id === actorId);
+      if (actor?.role !== "director") {
+        return { ok: false, reason: "forbidden" };
+      }
+      const teacher = this.profiles.find(
+        (profile) => profile.id === patch.teacherId && profile.role === "teacher",
+      );
+      if (!teacher) return { ok: false, reason: "no_teacher" };
+      schedule.teacherId = teacher.id;
+    }
     return { ok: true, schedule };
   }
 
@@ -299,7 +342,7 @@ export class DemoStore {
   completeLesson(
     passId: string,
     actorId: string,
-    input?: { content?: string; note?: string },
+    input?: { content?: string; note?: string; teacherId?: string },
   ):
     | { ok: true; lesson: Lesson }
     | { ok: false; reason: string } {
@@ -307,7 +350,25 @@ export class DemoStore {
     if (!pass) return { ok: false, reason: "no_pass" };
     const student = this.students.find((s) => s.id === pass.studentId);
     if (!student) return { ok: false, reason: "no_student" };
-    if (this.canActOnStudent(actorId, student) !== "ok") {
+    const actor = this.profiles.find((profile) => profile.id === actorId);
+    const lessonTeacherId =
+      actor?.role === "teacher" ? actor.id : input?.teacherId ?? student.teacherId;
+    const lessonTeacher = this.profiles.find(
+      (profile) => profile.id === lessonTeacherId && profile.role === "teacher",
+    );
+    const assignedToLesson = this.schedules.some(
+      (schedule) =>
+        schedule.studentId === student.id &&
+        schedule.teacherId === actorId &&
+        schedule.active,
+    );
+    if (
+      !actor ||
+      !lessonTeacher ||
+      (actor.role !== "director" &&
+        (actor.id !== lessonTeacherId ||
+          (student.teacherId !== actor.id && !assignedToLesson)))
+    ) {
       return { ok: false, reason: "forbidden" };
     }
     const reason = canCompleteLesson({
@@ -321,7 +382,7 @@ export class DemoStore {
       id: id("les"),
       passId: pass.id,
       studentId: student.id,
-      teacherId: student.teacherId,
+      teacherId: lessonTeacherId,
       taughtAt: `${this.today}T10:00:00`,
       kind: "regular",
       status: "done",
@@ -400,10 +461,12 @@ export class DemoStore {
 
   todayLessons(actorId: string) {
     const weekday = isoWeekday(this.today);
-    const visible = new Set(this.studentsFor(actorId).map((s) => s.id));
+    const actor = this.profiles.find((profile) => profile.id === actorId);
     return this.schedules
       .filter(
-        (s) => visible.has(s.studentId) && isScheduledToday(s, weekday),
+        (s) =>
+          (actor?.role === "director" || s.teacherId === actorId) &&
+          isScheduledToday(s, weekday),
       )
       .sort((a, b) => a.startTime.localeCompare(b.startTime))
       .map((s) => {
@@ -416,6 +479,8 @@ export class DemoStore {
           photoUrl: student.photoUrl,
           startTime: s.startTime,
           room: s.room,
+          teacherId: s.teacherId,
+          teacherName: this.profile(s.teacherId)?.name ?? "-",
           passId: pass?.id,
           remaining: pass ? this.remaining(pass.id) : 0,
         };

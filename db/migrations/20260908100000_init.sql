@@ -163,7 +163,7 @@ declare
   v_remaining int;
   v_lesson public.lessons;
 begin
-  select * into v_pass from public.passes where id = p_pass_id;
+  select * into v_pass from public.passes where id = p_pass_id for update;
   if not found then raise exception 'no_pass'; end if;
   select * into v_student from public.students where id = v_pass.student_id;
 
