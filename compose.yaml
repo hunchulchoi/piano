@@ -1,32 +1,16 @@
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-pianist}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   migrate:
     image: node:22-alpine
     working_dir: /app/apps/web
     volumes:
       - ./:/app
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pianist}
     command: ["sh", "-c", "npm i --omit=dev && cd /app && sh scripts/db-migrate.sh"]
-    depends_on:
-      db:
-        condition: service_healthy
     restart: "no"
+    networks:
+      - default
+      - postgres
 
   web:
     build:
@@ -36,20 +20,27 @@ services:
         NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
     environment:
       NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pianist}
       SESSION_SECRET: ${SESSION_SECRET}
     ports:
       - "${PORT:-3000}:3000"
     depends_on:
-      db:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    restart: unless-stopped
+    restart: "no"
+    labels:
+      sablier.enable: "true"
+      sablier.group: piano
     develop:
       watch:
         - action: rebuild
           path: ./apps/web
+    networks:
+      - default
+      - postgres
 
-volumes:
-  pgdata:
+networks:
+  default:
+  postgres:
+    external: true
+    name: postgres_default
