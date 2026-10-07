@@ -1,6 +1,7 @@
 "use client";
 
 import { Shell } from "@/components/shell";
+import { useConfirm } from "@/components/confirm-provider";
 import { StudentAvatar } from "@/components/student-avatar";
 import { usePlusOne } from "@/components/plus-one-provider";
 import { useApp } from "@/lib/app-context";
@@ -11,6 +12,7 @@ import Link from "next/link";
 export default function LessonsPage() {
   const { store, user, bump } = useApp();
   const askPlusOne = usePlusOne();
+  const confirm = useConfirm();
   if (!user) return <Shell>{null}</Shell>;
   const actor = user;
   const todayRows = store.todayLessons(actor.id);
@@ -22,16 +24,47 @@ export default function LessonsPage() {
       remaining: pass ? store.remaining(pass.id) : 0,
     };
   });
+  const teachers = store.teachers();
 
-  async function plusOne(passId: string | undefined, studentName: string) {
+  async function plusOne(
+    passId: string | undefined,
+    studentName: string,
+    teacherId?: string,
+  ) {
     if (!passId) {
       notifyCommand({ ok: false, reason: "no_pass" }, "");
       return;
     }
     const fields = await askPlusOne({ studentName });
     if (!fields) return;
-    const result = store.completeLesson(passId, actor.id, fields);
+    const result = store.completeLesson(passId, actor.id, { ...fields, teacherId });
     notifyCommand(result, "정상수업 +1회");
+    if (result.ok) bump();
+  }
+
+  async function updateClass(
+    scheduleId: string,
+    patch: { teacherId?: string; room?: string },
+  ) {
+    const current = store.schedules.find((schedule) => schedule.id === scheduleId);
+    if (!current) return;
+    const candidate = { ...current, ...patch };
+    const conflicts = store.scheduleConflicts(candidate, scheduleId);
+    if (conflicts.length > 0) {
+      const description = conflicts
+        .map((conflict) => {
+          const kinds = [
+            conflict.teacherConflict ? "담당교사" : "",
+            conflict.roomConflict ? `레슨실 ${candidate.room}` : "",
+          ].filter(Boolean).join("·");
+          return `${conflict.studentName} 수업과 ${kinds} 중복입니다. 변경할까요?`;
+        })
+        .join("\n");
+      const ok = await confirm("scheduleConflict", { description });
+      if (!ok) return;
+    }
+    const result = store.updateSchedule(scheduleId, actor.id, patch);
+    notifyCommand(result, "수업 담당 정보 변경");
     if (result.ok) bump();
   }
 
@@ -58,13 +91,37 @@ export default function LessonsPage() {
             <div className="flex-1">
               <p className="font-semibold">{row.studentName}</p>
               <p className="text-sm text-zinc-500">
-                {row.startTime} · {row.room} · 잔여 {row.remaining}회
+                {row.startTime} · {row.teacherName} · {row.room} · 잔여 {row.remaining}회
               </p>
+              {actor.role === "director" ? (
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <select
+                    aria-label={`${row.studentName} 수업 담당교사`}
+                    className="h-9 rounded-lg border border-zinc-200 px-2 text-xs"
+                    value={row.teacherId}
+                    onChange={(e) => void updateClass(row.scheduleId, { teacherId: e.target.value })}
+                  >
+                    {teachers.map((teacher) => (
+                      <option key={teacher.id} value={teacher.id}>{teacher.name}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={`${row.studentName} 레슨실`}
+                    className="h-9 rounded-lg border border-zinc-200 px-2 text-xs"
+                    value={row.room}
+                    onChange={(e) => void updateClass(row.scheduleId, { room: e.target.value })}
+                  >
+                    {store.settings.rooms.map((room) => (
+                      <option key={room} value={room}>{room}</option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
             </div>
             <button
               type="button"
               className="inline-flex h-11 items-center gap-1 rounded-xl bg-violet-700 px-4 text-sm font-bold text-white"
-              onClick={() => void plusOne(row.passId, row.studentName)}
+              onClick={() => void plusOne(row.passId, row.studentName, row.teacherId)}
             >
               <Plus className="size-4" />
               1회

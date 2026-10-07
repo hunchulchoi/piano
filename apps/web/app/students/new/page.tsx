@@ -36,6 +36,7 @@ export default function NewStudentPage() {
   const [passMemo, setPassMemo] = useState("신규 등록");
 
   if (!user) return <Shell>{null}</Shell>;
+  const userId = user.id;
 
   const teachers = store.teachers();
   const selected =
@@ -93,7 +94,7 @@ export default function NewStudentPage() {
     }
     const pass = store.createPass({
       studentId: student.id,
-      actorId: user.id,
+      actorId: userId,
       months,
       paidOn,
       paidAmount: Number(paidAmount),

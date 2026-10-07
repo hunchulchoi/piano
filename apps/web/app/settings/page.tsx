@@ -4,21 +4,23 @@ import { useConfirm } from "@/components/confirm-provider";
 import { Shell } from "@/components/shell";
 import { useApp } from "@/lib/app-context";
 import { WEEKDAYS } from "@/lib/labels";
-import { notifyCommand, notifyError } from "@/lib/notify";
+import { notifyCommand, notifyError, notifySuccess } from "@/lib/notify";
 import type { AcademySettings } from "@/lib/types";
-import { LogOut, Save } from "lucide-react";
+import { LogOut, Pencil, Save, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 const MONTH_KEYS = ["1", "2", "3", "6", "12"] as const;
 
 export default function SettingsPage() {
-  const { user, logout, store, bump } = useApp();
+  const { user, logout, updateMyName, store, bump } = useApp();
   const confirm = useConfirm();
   const router = useRouter();
   const [roomsText, setRoomsText] = useState(store.settings.rooms.join("\n"));
   const [fees, setFees] = useState(store.settings.fees);
   const [openWeekdays, setOpenWeekdays] = useState(store.settings.openWeekdays);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [name, setName] = useState(user?.name ?? "");
 
   useEffect(() => {
     setRoomsText(store.settings.rooms.join("\n"));
@@ -26,7 +28,12 @@ export default function SettingsPage() {
     setOpenWeekdays(store.settings.openWeekdays);
   }, [store.settings]);
 
+  useEffect(() => {
+    setName(user?.name ?? "");
+  }, [user?.name]);
+
   if (!user) return <Shell>{null}</Shell>;
+  const userId = user.id;
 
   async function onLogout() {
     const ok = await confirm("logout");
@@ -39,6 +46,20 @@ export default function SettingsPage() {
     setOpenWeekdays((days) =>
       days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b),
     );
+  }
+
+  function saveProfile() {
+    if (!name.trim()) {
+      notifyError("이름을 입력하세요.");
+      return;
+    }
+    const result = updateMyName(name);
+    if (!result.ok) {
+      notifyError("계정 정보를 저장하지 못했습니다.");
+      return;
+    }
+    setEditingProfile(false);
+    notifySuccess("계정 정보 저장 완료");
   }
 
   function saveAcademy() {
@@ -58,7 +79,7 @@ export default function SettingsPage() {
       notifyError("운영 요일을 하나 이상 고르세요.");
       return;
     }
-    const result = store.updateAcademySettings(next, user.id);
+    const result = store.updateAcademySettings(next, userId);
     notifyCommand(result, "학원 설정 저장");
     if (result.ok) bump();
   }
@@ -67,12 +88,55 @@ export default function SettingsPage() {
     <Shell>
       <h1 className="text-lg font-bold">설정</h1>
       <section className="mt-4 max-w-md rounded-2xl bg-white p-4 shadow-sm">
-        <p className="text-sm text-zinc-500">이름</p>
-        <p className="font-semibold">{user.name}</p>
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold">계정 정보</h2>
+          {!editingProfile ? (
+            <button
+              type="button"
+              className="inline-flex h-9 items-center gap-1 rounded-lg px-3 text-sm font-medium text-violet-700"
+              onClick={() => setEditingProfile(true)}
+            >
+              <Pencil className="size-4" />
+              수정
+            </button>
+          ) : null}
+        </div>
+        <p className="mt-3 text-sm text-zinc-500">이름</p>
+        {editingProfile ? (
+          <input
+            autoFocus
+            className="mt-1 h-11 w-full rounded-xl border border-zinc-200 px-3 text-sm"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        ) : (
+          <p className="font-semibold">{user.name}</p>
+        )}
         <p className="mt-3 text-sm text-zinc-500">역할</p>
         <p className="font-semibold">{user.role === "director" ? "원장" : "피아노 강사"}</p>
         <p className="mt-3 text-sm text-zinc-500">로그인 아이디</p>
         <p className="font-semibold">{user.loginId}</p>
+        {editingProfile ? (
+          <div className="mt-5 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm"
+              onClick={() => {
+                setName(user.name);
+                setEditingProfile(false);
+              }}
+            >
+              <X className="size-4" /> 취소
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-violet-700 text-sm font-semibold text-white"
+              onClick={saveProfile}
+            >
+              <Save className="size-4" /> 저장
+            </button>
+          </div>
+        ) : null}
         <button
           type="button"
           className="mt-6 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm"

@@ -5,6 +5,7 @@ import { useApp } from "@/lib/app-context";
 import { formatKoreanDate, NOTICES } from "@/lib/labels";
 import {
   Bell,
+  CalendarDays,
   CircleUser,
   History,
   Info,
@@ -24,6 +25,7 @@ import { useEffect, useState } from "react";
 
 const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/today", label: "오늘의 수업", icon: LayoutDashboard },
+  { href: "/calendar", label: "수업 일정 보기", icon: CalendarDays },
   { href: "/students", label: "내 학생 관리", icon: Users },
   { href: "/lessons", label: "수업 기록 입력", icon: NotebookPen },
   { href: "/recent", label: "최근 입력 내역", icon: History },
@@ -61,9 +63,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const nav =
     user.role === "director"
       ? [
-          ...NAV.slice(0, 4),
+          ...NAV.slice(0, 5),
           { href: "/stats", label: "결제 기록", icon: Ticket },
-          ...NAV.slice(4),
+          ...NAV.slice(5),
         ]
       : [...NAV];
 
@@ -178,16 +180,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
         <main className="flex-1 px-4 py-5 lg:px-8">{children}</main>
 
-        <nav className="sticky bottom-0 grid grid-cols-4 border-t border-zinc-200 bg-white lg:hidden">
+        <nav className="sticky bottom-0 grid grid-cols-5 border-t border-zinc-200 bg-white lg:hidden">
           {(user.role === "director"
             ? [
                 { href: "/today", label: "오늘", icon: LayoutDashboard },
+                { href: "/calendar", label: "일정", icon: CalendarDays },
                 { href: "/students", label: "학생", icon: Users },
                 { href: "/stats", label: "결제", icon: Ticket },
                 { href: "/recent", label: "기록", icon: History },
               ]
             : [
                 { href: "/today", label: "오늘", icon: LayoutDashboard },
+                { href: "/calendar", label: "일정", icon: CalendarDays },
                 { href: "/students", label: "학생", icon: Users },
                 { href: "/lessons", label: "입력", icon: NotebookPen },
                 { href: "/recent", label: "기록", icon: History },

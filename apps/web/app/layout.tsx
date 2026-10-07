@@ -9,6 +9,9 @@ export const metadata: Metadata = {
   title: "Pianist Are Here",
   description: "피아노 학원 수강 관리",
   manifest: "/manifest.webmanifest",
+  icons: {
+    icon: "/icon.svg",
+  },
 };
 
 export const viewport: Viewport = {

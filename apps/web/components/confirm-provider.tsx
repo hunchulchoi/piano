@@ -37,6 +37,7 @@ const ICONS = {
   hold: Pause,
   release: Play,
   logout: LogOut,
+  scheduleConflict: CircleAlert,
 } as const;
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
@@ -84,7 +85,9 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               <Icon />
             </AlertDialogMedia>
             <AlertDialogTitle>{copy.title}</AlertDialogTitle>
-            <AlertDialogDescription>{copy.description}</AlertDialogDescription>
+            <AlertDialogDescription className="whitespace-pre-line">
+              {copy.description}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => finish(false)}>{copy.cancelLabel}</AlertDialogCancel>

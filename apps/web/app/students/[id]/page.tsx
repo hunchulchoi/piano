@@ -176,7 +176,35 @@ export default function StudentDetailPage() {
     bump();
   }
 
-  function onScheduleChange(next: ScheduleDraft) {
+  async function onScheduleChange(next: ScheduleDraft) {
+    const conflicts = next.slots.flatMap((slot) => {
+      const currentId = mapped.byWeekday.get(slot.weekday)?.[0];
+      const currentSchedule = currentId
+        ? slots.find((schedule) => schedule.id === currentId)
+        : undefined;
+      return store.scheduleConflicts(
+        {
+          weekday: slot.weekday,
+          startTime: slot.startTime,
+          room: slot.room,
+          teacherId: currentSchedule?.teacherId ?? current.teacherId,
+        },
+        currentId,
+      );
+    });
+    if (conflicts.length > 0) {
+      const description = conflicts
+        .map((conflict) => {
+          const kinds = [
+            conflict.teacherConflict ? "담당교사" : "",
+            conflict.roomConflict ? `레슨실 ${conflict.schedule.room}` : "",
+          ].filter(Boolean).join("·");
+          return `${conflict.studentName} 수업과 ${kinds} 중복입니다. 변경할까요?`;
+        })
+        .join("\n");
+      const ok = await confirm("scheduleConflict", { description });
+      if (!ok) return;
+    }
     setDraft(next);
     const prevDays = new Set(mapped.byWeekday.keys());
     const nextDays = new Set(next.slots.map((s) => s.weekday));
@@ -389,7 +417,7 @@ export default function StudentDetailPage() {
         {draft ? (
           <WeekdayScheduleEditor
             value={draft}
-            onChange={onScheduleChange}
+            onChange={(next) => void onScheduleChange(next)}
             openWeekdays={openWeekdays}
             rooms={rooms.length ? rooms : [defaultRoom]}
           />
