@@ -1,12 +1,10 @@
 services:
   migrate:
-    image: node:22-alpine
-    working_dir: /app/apps/web
-    volumes:
-      - ./:/app
+    build:
+      context: .
+      dockerfile: db/Dockerfile.migrate
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pianist}
-    command: ["sh", "-c", "npm i --omit=dev && cd /app && sh scripts/db-migrate.sh"]
     restart: "no"
     networks:
       - default

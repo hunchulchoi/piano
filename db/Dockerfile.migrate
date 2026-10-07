@@ -1,0 +1,10 @@
+FROM node:22-alpine
+WORKDIR /app
+
+COPY apps/web/package.json apps/web/package-lock.json apps/web/
+RUN npm --prefix apps/web ci --omit=dev
+
+COPY db ./db
+COPY scripts ./scripts
+
+CMD ["sh", "scripts/db-migrate.sh"]
