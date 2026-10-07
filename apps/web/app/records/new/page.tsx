@@ -29,6 +29,7 @@ export default function NewRecordPage() {
     );
   }
 
+  const userId = user.id;
   const students = store.students;
   const selected = studentId || students[0]?.id || "";
 
@@ -36,7 +37,7 @@ export default function NewRecordPage() {
     e.preventDefault();
     const result = store.createPass({
       studentId: selected,
-      actorId: user.id,
+      actorId: userId,
       months,
       paidOn,
       paidAmount,

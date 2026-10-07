@@ -27,6 +27,7 @@ export default function SettingsPage() {
   }, [store.settings]);
 
   if (!user) return <Shell>{null}</Shell>;
+  const userId = user.id;
 
   async function onLogout() {
     const ok = await confirm("logout");
@@ -58,7 +59,7 @@ export default function SettingsPage() {
       notifyError("운영 요일을 하나 이상 고르세요.");
       return;
     }
-    const result = store.updateAcademySettings(next, user.id);
+    const result = store.updateAcademySettings(next, userId);
     notifyCommand(result, "학원 설정 저장");
     if (result.ok) bump();
   }
