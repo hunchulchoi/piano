@@ -1,0 +1,1979 @@
+diff --git a/.env.example b/.env.example
+index c748c26..53a63fa 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,6 +1,9 @@
+-# Demo env. Copy to apps/web/.env.local when using Supabase.
+ NEXT_PUBLIC_DEMO=0
+-# NEXT_PUBLIC_SUPABASE_URL=
+-# NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+-# NEXT_PUBLIC_SUPABASE_ANON_KEY=
+-# SUPABASE_SECRET_KEY=   # server only. never NEXT_PUBLIC_
++NEXT_PUBLIC_USE_DB=1
++SESSION_SECRET=change-me-long-random
++POSTGRES_HOST=localhost
++POSTGRES_PORT=5432
++POSTGRES_USER=postgres
++POSTGRES_PASSWORD=
++POSTGRES_DB=pianist
++DATABASE_URL=postgresql://postgres:PASSWORD@localhost:5432/pianist
+diff --git a/README.md b/README.md
+index f1699cb..627f253 100644
+--- a/README.md
++++ b/README.md
+@@ -3,47 +3,62 @@
+ 원장·강사 내부 수강 관리. 모바일 웹(PWA). 학부모·PG·알림톡 없음.
+ 
+ ## Quick start
+ 
+ ```bash
+-cp .env.example .env   # 값 채움
++cp .env.example .env   # DATABASE_URL, SESSION_SECRET 채움
++npm run db:migrate
+ cd apps/web && npm i
+ npm test               # 루트에서도 가능
+ npm run dev            # http://localhost:3000
+ ```
+ 
++`NEXT_PUBLIC_USE_DB=1`이면 Postgres. 없으면 in-memory `DemoStore`.
++
+ 데모 로그인:
+-- 강사 `yuna` / `yuna`
++- 강사 `yuna` / `yuna` (또는 `yuna1234`)
+ - 원장 `director` / `director`
+ 
+ ## Env (루트 `.env`)
+ 
+ | 키 | 용도 |
+ |---|---|
+-| `NEXT_PUBLIC_SUPABASE_URL` | 브라우저 클라이언트 |
+-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | 브라우저 클라이언트 |
+-| `SUPABASE_SECRET_KEY` | 서버만 (`/api/bootstrap`). **`NEXT_PUBLIC_` 금지** |
++| `NEXT_PUBLIC_USE_DB` | `1`이면 원격 Postgres 모드 |
++| `DATABASE_URL` | Postgres 연결 (서버만) |
++| `SESSION_SECRET` | 세션 쿠키 HMAC (서버만) |
++| `POSTGRES_*` | Compose/로컬 DB 편의 변수 |
+ 
+-env 없으면 in-memory `DemoStore`로 동작.
++## Docker Compose
+ 
+-## DB
++```bash
++docker compose up --build
++```
++
++`db`(Postgres 16) + `web`. 포트: `PORT=8080 docker compose up --build`.
+ 
+-`supabase/migrations/*.sql` 시간순 적용 (CLI 또는 SQL Editor).
++```bash
++docker compose down
++```
++
++## DB
+ 
+ ```bash
+-npx supabase db query --linked -f supabase/migrations/<file>.sql
++npm run db:migrate
+ ```
+ 
+-첫 원장 로그인 시 `/api/bootstrap`이 데모 auth 유저 생성.
++스키마: `db/migrations/20260908100000_init.sql`.
++
++첫 로그인 시 `/api/bootstrap`이 데모 profiles(비밀번호 해시) 생성. 학생 시드는 로그인 후 자동.
+ 
+ ## Docs
+ 
+ | 문서 | 내용 |
+ |---|---|
+ | [docs/scope.md](docs/scope.md) | v1 범위·화면·역할 |
+ | [docs/architecture.md](docs/architecture.md) | 스택·도메인·스키마 |
+ | [docs/design/](docs/design/) | UI 시안 |
+ | [docs/archive/](docs/archive/) | 초기 설계 초안 |
++| [docs/superpowers/specs/2026-09-08-supabase-to-postgres-design.md](docs/superpowers/specs/2026-09-08-supabase-to-postgres-design.md) | Postgres 전환 설계 |
+ 
+ ## Repo
+ 
+ `ssh://git@forgejo.dgst.me:2222/choihunchul/piano.git`
+diff --git a/apps/web/Dockerfile b/apps/web/Dockerfile
+new file mode 100644
+index 0000000..6c15c80
+--- /dev/null
++++ b/apps/web/Dockerfile
+@@ -0,0 +1,34 @@
++FROM node:22-alpine AS dependencies
++WORKDIR /app
++
++COPY apps/web/package.json apps/web/package-lock.json ./
++RUN npm ci
++
++FROM node:22-alpine AS builder
++WORKDIR /app
++
++ARG NEXT_PUBLIC_USE_DB=1
++ENV NEXT_PUBLIC_USE_DB=$NEXT_PUBLIC_USE_DB
++
++COPY --from=dependencies /app/node_modules ./node_modules
++COPY apps/web/ ./
++RUN npm run build
++
++FROM node:22-alpine AS runner
++WORKDIR /app
++
++ENV NODE_ENV=production
++ENV HOSTNAME=0.0.0.0
++ENV PORT=3000
++
++RUN addgroup --system --gid 1001 nodejs \
++    && adduser --system --uid 1001 nextjs
++
++COPY --from=builder --chown=nextjs:nodejs /app/public ./public
++COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
++COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
++
++USER nextjs
++EXPOSE 3000
++
++CMD ["node", "server.js"]
+diff --git a/apps/web/app/api/auth/login/route.ts b/apps/web/app/api/auth/login/route.ts
+new file mode 100644
+index 0000000..47e8a45
+--- /dev/null
++++ b/apps/web/app/api/auth/login/route.ts
+@@ -0,0 +1,57 @@
++import { NextResponse } from "next/server";
++import { sessionSecret } from "@/lib/db/config";
++import { getPool } from "@/lib/db/pool";
++import { verifyPassword } from "@/lib/db/password";
++import { COOKIE_NAME, signSession } from "@/lib/db/session";
++
++export async function POST(req: Request) {
++  try {
++    const body = (await req.json()) as { loginId?: string; password?: string };
++    const loginId = body.loginId?.trim() ?? "";
++    const password = body.password ?? "";
++    if (!loginId || !password) {
++      return NextResponse.json(
++        { ok: false, reason: "missing credentials" },
++        { status: 400 },
++      );
++    }
++    const { rows } = await getPool().query<{
++      id: string;
++      password_hash: string;
++      role: "director" | "teacher";
++      name: string;
++      login_id: string;
++    }>(
++      "select id, password_hash, role, name, login_id from profiles where login_id = $1",
++      [loginId],
++    );
++    const row = rows[0];
++    if (!row || !(await verifyPassword(password, row.password_hash))) {
++      return NextResponse.json(
++        { ok: false, reason: "invalid credentials" },
++        { status: 401 },
++      );
++    }
++    const token = signSession(row.id, sessionSecret());
++    const res = NextResponse.json({
++      ok: true,
++      profile: {
++        id: row.id,
++        role: row.role,
++        name: row.name,
++        loginId: row.login_id,
++      },
++    });
++    res.cookies.set(COOKIE_NAME, token, {
++      httpOnly: true,
++      sameSite: "lax",
++      path: "/",
++      maxAge: 7 * 24 * 60 * 60,
++      secure: process.env.NODE_ENV === "production",
++    });
++    return res;
++  } catch (e) {
++    const reason = e instanceof Error ? e.message : "login failed";
++    return NextResponse.json({ ok: false, reason }, { status: 500 });
++  }
++}
+diff --git a/apps/web/app/api/auth/logout/route.ts b/apps/web/app/api/auth/logout/route.ts
+new file mode 100644
+index 0000000..59961d4
+--- /dev/null
++++ b/apps/web/app/api/auth/logout/route.ts
+@@ -0,0 +1,8 @@
++import { NextResponse } from "next/server";
++import { COOKIE_NAME } from "@/lib/db/session";
++
++export async function POST() {
++  const res = NextResponse.json({ ok: true });
++  res.cookies.set(COOKIE_NAME, "", { httpOnly: true, path: "/", maxAge: 0 });
++  return res;
++}
+diff --git a/apps/web/app/api/auth/me/route.ts b/apps/web/app/api/auth/me/route.ts
+new file mode 100644
+index 0000000..5334af4
+--- /dev/null
++++ b/apps/web/app/api/auth/me/route.ts
+@@ -0,0 +1,25 @@
++import { NextResponse } from "next/server";
++import { AuthError, requireSession } from "@/lib/db/access";
++
++export async function GET() {
++  try {
++    const user = await requireSession();
++    return NextResponse.json({
++      ok: true,
++      profile: {
++        id: user.userId,
++        role: user.role,
++        name: user.name,
++        loginId: user.loginId,
++      },
++    });
++  } catch (e) {
++    if (e instanceof AuthError) {
++      return NextResponse.json(
++        { ok: false, reason: e.message },
++        { status: 401 },
++      );
++    }
++    throw e;
++  }
++}
+diff --git a/apps/web/app/api/bootstrap/route.ts b/apps/web/app/api/bootstrap/route.ts
+index ab51127..e430e1f 100644
+--- a/apps/web/app/api/bootstrap/route.ts
++++ b/apps/web/app/api/bootstrap/route.ts
+@@ -1,31 +1,27 @@
+-import { getAdminSupabase } from "@/lib/supabase/admin";
+-import { authEmail } from "@/lib/supabase/client";
+-import { DEMO_USERS } from "@/lib/supabase/demo-users";
+ import { NextResponse } from "next/server";
++import { DEMO_USERS } from "@/lib/db/demo-users";
++import { hashPassword } from "@/lib/db/password";
++import { getPool } from "@/lib/db/pool";
+ 
+ export async function POST() {
+-  const admin = getAdminSupabase();
+-  if (!admin) {
+-    return NextResponse.json(
+-      { ok: false, reason: "SUPABASE_SECRET_KEY missing" },
+-      { status: 500 },
+-    );
+-  }
+-
+-  for (const [loginId, spec] of Object.entries(DEMO_USERS)) {
+-    const { error } = await admin.auth.admin.createUser({
+-      email: authEmail(loginId),
+-      password: spec.password,
+-      email_confirm: true,
+-      user_metadata: { name: spec.name, role: spec.role },
+-    });
+-    if (
+-      error &&
+-      !/already|registered|exists|duplicate/i.test(error.message)
+-    ) {
+-      return NextResponse.json({ ok: false, reason: error.message }, { status: 500 });
++  try {
++    const pool = getPool();
++    for (const [loginId, spec] of Object.entries(DEMO_USERS)) {
++      const passwordHash = await hashPassword(spec.password);
++      await pool.query(
++        `insert into profiles (login_id, password_hash, role, name)
++         values ($1, $2, $3, $4)
++         on conflict (login_id) do update set
++           password_hash = excluded.password_hash,
++           role = excluded.role,
++           name = excluded.name,
++           updated_at = now()`,
++        [loginId, passwordHash, spec.role, spec.name],
++      );
+     }
++    return NextResponse.json({ ok: true });
++  } catch (e) {
++    const reason = e instanceof Error ? e.message : "bootstrap failed";
++    return NextResponse.json({ ok: false, reason }, { status: 500 });
+   }
+-
+-  return NextResponse.json({ ok: true });
+ }
+diff --git a/apps/web/app/api/store/mutate/route.ts b/apps/web/app/api/store/mutate/route.ts
+new file mode 100644
+index 0000000..e962d30
+--- /dev/null
++++ b/apps/web/app/api/store/mutate/route.ts
+@@ -0,0 +1,39 @@
++import { NextResponse } from "next/server";
++import { AuthError, requireSession } from "@/lib/db/access";
++import { persistMutation } from "@/lib/db/persist";
++
++export async function POST(req: Request) {
++  try {
++    const actor = await requireSession();
++    const body = (await req.json()) as {
++      name?: string;
++      args?: unknown[];
++      result?: unknown;
++    };
++    if (!body.name || !Array.isArray(body.args)) {
++      return NextResponse.json(
++        { ok: false, reason: "bad payload" },
++        { status: 400 },
++      );
++    }
++    const err = await persistMutation(
++      actor,
++      body.name,
++      body.args,
++      body.result,
++    );
++    if (err) {
++      return NextResponse.json({ ok: false, reason: err }, { status: 400 });
++    }
++    return NextResponse.json({ ok: true });
++  } catch (e) {
++    if (e instanceof AuthError) {
++      return NextResponse.json(
++        { ok: false, reason: e.message },
++        { status: 401 },
++      );
++    }
++    const reason = e instanceof Error ? e.message : "mutate failed";
++    return NextResponse.json({ ok: false, reason }, { status: 500 });
++  }
++}
+diff --git a/apps/web/app/api/store/pull/route.ts b/apps/web/app/api/store/pull/route.ts
+new file mode 100644
+index 0000000..b0019d4
+--- /dev/null
++++ b/apps/web/app/api/store/pull/route.ts
+@@ -0,0 +1,20 @@
++import { NextResponse } from "next/server";
++import { AuthError, requireSession } from "@/lib/db/access";
++import { pullStoreData } from "@/lib/db/pull";
++
++export async function POST() {
++  try {
++    const actor = await requireSession();
++    const data = await pullStoreData(actor);
++    return NextResponse.json({ ok: true, data });
++  } catch (e) {
++    if (e instanceof AuthError) {
++      return NextResponse.json(
++        { ok: false, reason: e.message },
++        { status: 401 },
++      );
++    }
++    const reason = e instanceof Error ? e.message : "pull failed";
++    return NextResponse.json({ ok: false, reason }, { status: 500 });
++  }
++}
+diff --git a/apps/web/lib/app-context.tsx b/apps/web/lib/app-context.tsx
+index 05c0d54..1f9dc7b 100644
+--- a/apps/web/lib/app-context.tsx
++++ b/apps/web/lib/app-context.tsx
+@@ -1,19 +1,17 @@
+ "use client";
+ 
+ import { createEmptyStore, createSeededStore, DemoStore, todayIso } from "@/lib/store/demo-store";
+-import {
+-  authPassword,
+-  getSupabase,
+-  isRemoteDb,
+-} from "@/lib/supabase/client";
++import { isRemoteDb } from "@/lib/db/config";
+ import {
+   bootstrapAuth,
++  fetchMe,
++  logoutRemote,
+   persistMutation,
+   pullStore,
+   seedIfEmpty,
+-} from "@/lib/supabase/sync";
++} from "@/lib/db/sync";
+ import type { Profile } from "@/lib/types";
+ import {
+   createContext,
+   useCallback,
+   useContext,
+@@ -36,10 +34,11 @@ const MUTATIONS = new Set([
+   "addSchedule",
+   "assignTeacher",
+   "removeSchedule",
+   "updateSchedule",
+   "updateAcademySettings",
++  "updateProfileName",
+ ]);
+ 
+ function wrapStore(
+   store: DemoStore,
+   onMutate: (name: string, args: unknown[], result: unknown) => void,
+@@ -68,10 +67,11 @@ type AppContextValue = {
+   remote: boolean;
+   remoteError: string | null;
+   version: number;
+   login: (loginId: string, password: string) => Promise<boolean>;
+   logout: () => void;
++  updateMyName: (name: string) => { ok: true } | { ok: false; reason: string };
+   bump: () => void;
+ };
+ 
+ const AppContext = createContext<AppContextValue | null>(null);
+ 
+@@ -85,49 +85,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
+   const [version, setVersion] = useState(0);
+   const [remoteError, setRemoteError] = useState<string | null>(null);
+   const bump = useCallback(() => setVersion((v) => v + 1), []);
+ 
+   const refresh = useCallback(async () => {
+-    const client = getSupabase();
+-    if (!client) return;
+-    const err = await pullStore(inner.current, client);
++    if (!remote) return null;
++    const err = await pullStore(inner.current);
+     if (err) setRemoteError(err);
+     else setRemoteError(null);
+     bump();
+-  }, [bump]);
++    return err;
++  }, [bump, remote]);
+ 
+   const store = useMemo(
+     () =>
+       wrapStore(inner.current, (name, args, result) => {
+         bump();
+-        const client = getSupabase();
+-        if (!client || !remote) return;
+-        void persistMutation(client, name, args, result).then(async (err) => {
++        if (!remote) return;
++        void persistMutation(name, args, result).then(async (err) => {
+           if (err) setRemoteError(err);
+           await refresh();
+         });
+       }),
+     [bump, refresh, remote],
+   );
+ 
+   useEffect(() => {
+     void (async () => {
+       if (remote) {
+-        const client = getSupabase();
+-        if (client) {
+-          const { data } = await client.auth.getSession();
+-          if (data.session) {
+-            await refresh();
+-            const uid = data.session.user.id;
+-            const profile = inner.current.profile(uid);
+-            if (profile) {
+-              setUser({
+-                ...profile,
+-                loginId: data.session.user.email ?? profile.loginId,
+-              });
+-            }
+-          }
++        const me = await fetchMe();
++        if (me) {
++          await refresh();
++          const profile = inner.current.profile(me.id) ?? me;
++          setUser({ ...profile, loginId: me.loginId });
+         }
+       } else {
+         const raw = window.sessionStorage.getItem(SESSION_KEY);
+         if (raw) setUser(inner.current.profile(raw) ?? null);
+       }
+@@ -136,31 +126,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
+   }, [refresh, remote]);
+ 
+   const login = useCallback(
+     async (loginId: string, password: string) => {
+       if (remote) {
+-        const client = getSupabase();
+-        if (!client) return false;
++        const { authPassword } = await import("@/lib/db/config");
+         const mapped = authPassword(loginId, password);
+-        const boot = await bootstrapAuth(client, loginId, mapped);
++        const boot = await bootstrapAuth(loginId, mapped);
+         if (!boot.ok) {
+           setRemoteError(boot.reason);
+           return false;
+         }
+         await refresh();
+-        const seedErr = await seedIfEmpty(inner.current, client, {
++        const seedErr = await seedIfEmpty(inner.current, {
+           loginId,
+           password: mapped,
+         });
+         if (seedErr) setRemoteError(seedErr);
+-        await refresh();
+-        const { data } = await client.auth.getUser();
+-        const uid = data.user?.id;
+-        if (!uid) return false;
+-        const profile = inner.current.profile(uid);
++        const refreshError = await refresh();
++        const me = await fetchMe();
++        if (!me) {
++          setRemoteError(refreshError ?? "session missing after login");
++          return false;
++        }
++        const profile = inner.current.profile(me.id);
+         if (!profile) {
+-          setRemoteError("profile missing — SQL 마이그레이션을 실행하세요");
++          setRemoteError(
++            refreshError ?? "profile missing — bootstrap demo users first",
++          );
+           return false;
+         }
+         setUser({ ...profile, loginId });
+         return true;
+       }
+@@ -174,26 +167,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
+   );
+ 
+   const logout = useCallback(() => {
+     window.sessionStorage.removeItem(SESSION_KEY);
+     setUser(null);
+-    if (remote) void getSupabase()?.auth.signOut();
++    if (remote) void logoutRemote();
+   }, [remote]);
+ 
++  const updateMyName = useCallback(
++    (name: string) => {
++      if (!user) return { ok: false as const, reason: "not_found" };
++      const result = store.updateProfileName(user.id, name);
++      if (!result.ok) return result;
++      setUser((current) =>
++        current ? { ...current, name: result.profile.name } : current,
++      );
++      return { ok: true as const };
++    },
++    [store, user],
++  );
++
+   const value = useMemo(
+     () => ({
+       store,
+       user,
+       ready,
+       remote,
+       remoteError,
+       version,
+       login,
+       logout,
++      updateMyName,
+       bump,
+     }),
+-    [store, user, ready, remote, remoteError, version, login, logout, bump],
++    [store, user, ready, remote, remoteError, version, login, logout, updateMyName, bump],
+   );
+ 
+   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+ }
+ 
+diff --git a/apps/web/lib/db/access.test.ts b/apps/web/lib/db/access.test.ts
+new file mode 100644
+index 0000000..4b230ff
+--- /dev/null
++++ b/apps/web/lib/db/access.test.ts
+@@ -0,0 +1,22 @@
++import { describe, expect, it } from "vitest";
++import { studentWhereClause } from "./access";
++
++describe("studentWhereClause", () => {
++  it("director sees all", () => {
++    const q = studentWhereClause("s", {
++      userId: "d1",
++      role: "director",
++    });
++    expect(q.sql).toBe("TRUE");
++    expect(q.params).toEqual([]);
++  });
++
++  it("teacher filters by teacher_id or active schedule", () => {
++    const q = studentWhereClause("s", {
++      userId: "t1",
++      role: "teacher",
++    });
++    expect(q.sql).toContain("s.teacher_id = $1");
++    expect(q.params).toEqual(["t1"]);
++  });
++});
+diff --git a/apps/web/lib/db/access.ts b/apps/web/lib/db/access.ts
+new file mode 100644
+index 0000000..b93b076
+--- /dev/null
++++ b/apps/web/lib/db/access.ts
+@@ -0,0 +1,56 @@
++import { cookies } from "next/headers";
++import { sessionSecret } from "./config";
++import { getPool } from "./pool";
++import { COOKIE_NAME, verifySession } from "./session";
++
++export type SessionUser = {
++  userId: string;
++  role: "director" | "teacher";
++  name: string;
++  loginId: string;
++};
++
++export function studentWhereClause(
++  alias: string,
++  actor: { userId: string; role: "director" | "teacher" },
++): { sql: string; params: unknown[] } {
++  if (actor.role === "director") return { sql: "TRUE", params: [] };
++  return {
++    sql: `(${alias}.teacher_id = $1 OR EXISTS (
++      SELECT 1 FROM schedules sc
++      WHERE sc.student_id = ${alias}.id AND sc.teacher_id = $1 AND sc.active
++    ))`,
++    params: [actor.userId],
++  };
++}
++
++export class AuthError extends Error {
++  status = 401;
++  constructor(message: string) {
++    super(message);
++  }
++}
++
++export async function requireSession(): Promise<SessionUser> {
++  const jar = await cookies();
++  const token = jar.get(COOKIE_NAME)?.value;
++  if (!token) throw new AuthError("unauthorized");
++  const parsed = verifySession(token, sessionSecret());
++  if (!parsed) throw new AuthError("unauthorized");
++  const { rows } = await getPool().query<{
++    id: string;
++    role: "director" | "teacher";
++    name: string;
++    login_id: string;
++  }>("select id, role, name, login_id from profiles where id = $1", [
++    parsed.userId,
++  ]);
++  const row = rows[0];
++  if (!row) throw new AuthError("unauthorized");
++  return {
++    userId: row.id,
++    role: row.role,
++    name: row.name,
++    loginId: row.login_id,
++  };
++}
+diff --git a/apps/web/lib/db/config.ts b/apps/web/lib/db/config.ts
+new file mode 100644
+index 0000000..9b7e00d
+--- /dev/null
++++ b/apps/web/lib/db/config.ts
+@@ -0,0 +1,21 @@
++export function isRemoteDb(): boolean {
++  return process.env.NEXT_PUBLIC_USE_DB === "1";
++}
++
++export function sessionSecret(): string {
++  const s = process.env.SESSION_SECRET;
++  if (!s) throw new Error("SESSION_SECRET missing");
++  return s;
++}
++
++export function databaseUrl(): string {
++  const url = process.env.DATABASE_URL;
++  if (!url) throw new Error("DATABASE_URL missing");
++  return url;
++}
++
++/** Demo login quirk: yuna/yuna maps to yuna1234 (legacy). */
++export function authPassword(loginId: string, password: string): string {
++  if (loginId === "yuna" && password === "yuna") return "yuna1234";
++  return password;
++}
+diff --git a/apps/web/lib/db/demo-users.ts b/apps/web/lib/db/demo-users.ts
+new file mode 100644
+index 0000000..840a350
+--- /dev/null
++++ b/apps/web/lib/db/demo-users.ts
+@@ -0,0 +1,11 @@
++export type DemoUserSpec = {
++  password: string;
++  name: string;
++  role: "director" | "teacher";
++};
++
++export const DEMO_USERS: Record<string, DemoUserSpec> = {
++  yuna: { password: "yuna1234", name: "유나", role: "teacher" },
++  minsu: { password: "minsu1234", name: "민수", role: "teacher" },
++  director: { password: "director", name: "원장", role: "director" },
++};
+diff --git a/apps/web/lib/db/password.test.ts b/apps/web/lib/db/password.test.ts
+new file mode 100644
+index 0000000..24d5127
+--- /dev/null
++++ b/apps/web/lib/db/password.test.ts
+@@ -0,0 +1,10 @@
++import { describe, expect, it } from "vitest";
++import { hashPassword, verifyPassword } from "./password";
++
++describe("password", () => {
++  it("verifies matching password", async () => {
++    const hash = await hashPassword("director");
++    expect(await verifyPassword("director", hash)).toBe(true);
++    expect(await verifyPassword("nope", hash)).toBe(false);
++  });
++});
+diff --git a/apps/web/lib/db/password.ts b/apps/web/lib/db/password.ts
+new file mode 100644
+index 0000000..cea016b
+--- /dev/null
++++ b/apps/web/lib/db/password.ts
+@@ -0,0 +1,14 @@
++import bcrypt from "bcryptjs";
++
++const ROUNDS = 10;
++
++export async function hashPassword(plain: string): Promise<string> {
++  return bcrypt.hash(plain, ROUNDS);
++}
++
++export async function verifyPassword(
++  plain: string,
++  hash: string,
++): Promise<boolean> {
++  return bcrypt.compare(plain, hash);
++}
+diff --git a/apps/web/lib/db/persist.ts b/apps/web/lib/db/persist.ts
+new file mode 100644
+index 0000000..5db61b7
+--- /dev/null
++++ b/apps/web/lib/db/persist.ts
+@@ -0,0 +1,178 @@
++import type { SessionUser } from "@/lib/db/access";
++import { getPool } from "@/lib/db/pool";
++import type { AcademySettings, Pass, Schedule, Student } from "@/lib/types";
++
++function pgError(e: unknown): string {
++  if (e && typeof e === "object" && "message" in e) {
++    return String((e as { message: unknown }).message);
++  }
++  return "db error";
++}
++
++export async function persistMutation(
++  actor: SessionUser,
++  name: string,
++  args: unknown[],
++  result?: unknown,
++): Promise<string | null> {
++  const pool = getPool();
++  try {
++    if (name === "completeLesson") {
++      const extra =
++        (args[2] as
++          | { content?: string; note?: string; teacherId?: string }
++          | undefined) ?? {};
++      await pool.query(
++        `select * from complete_lesson($1::uuid, $2::uuid, $3, $4, $5::uuid)`,
++        [
++          actor.userId,
++          args[0],
++          extra.content ?? "",
++          extra.note ?? "",
++          extra.teacherId ?? null,
++        ],
++      );
++      return null;
++    }
++    if (name === "voidLesson") {
++      await pool.query(`select void_lesson($1::uuid, $2::uuid)`, [
++        actor.userId,
++        args[0],
++      ]);
++      return null;
++    }
++    if (name === "applyHold") {
++      await pool.query(
++        `select * from apply_hold($1::uuid, $2::uuid, $3::int)`,
++        [actor.userId, args[0], args[1]],
++      );
++      return null;
++    }
++    if (name === "releaseHold") {
++      await pool.query(`select * from release_hold($1::uuid, $2::uuid)`, [
++        actor.userId,
++        args[0],
++      ]);
++      return null;
++    }
++    if (name === "createPass") {
++      const created = result as { ok: true; pass: Pass } | undefined;
++      const p = created?.pass;
++      if (!p) return "no pass result";
++      await pool.query(
++        `insert into passes (
++          id, student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
++          paid_amount, pay_method, memo, status
++        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
++        [
++          p.id,
++          p.studentId,
++          p.teacherId,
++          p.months,
++          p.totalLessons,
++          p.paidOn,
++          p.startOn,
++          p.endOn,
++          p.paidAmount,
++          p.payMethod,
++          p.memo,
++          p.status,
++        ],
++      );
++      return null;
++    }
++    if (name === "addStudent") {
++      const created = result as Student;
++      await pool.query(
++        `insert into students (
++          id, name, phone, guardian_phone, photo_url, memo, teacher_id, status
++        ) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
++        [
++          created.id,
++          created.name,
++          created.phone,
++          created.guardianPhone,
++          created.photoUrl,
++          created.memo,
++          created.teacherId,
++          created.status,
++        ],
++      );
++      return null;
++    }
++    if (name === "addSchedule") {
++      const created = result as Schedule;
++      await pool.query(
++        `insert into schedules (
++          id, student_id, teacher_id, weekday, start_time, room, active
++        ) values ($1,$2,$3,$4,$5::time,$6,$7)`,
++        [
++          created.id,
++          created.studentId,
++          created.teacherId,
++          created.weekday,
++          created.startTime,
++          created.room,
++          created.active,
++        ],
++      );
++      return null;
++    }
++    if (name === "assignTeacher") {
++      await pool.query(`update students set teacher_id = $2, updated_at = now() where id = $1`, [
++        args[0],
++        args[1],
++      ]);
++      return null;
++    }
++    if (name === "removeSchedule") {
++      await pool.query(`delete from schedules where id = $1`, [args[0]]);
++      return null;
++    }
++    if (name === "updateSchedule") {
++      const resultOk = result as { ok: true; schedule: Schedule };
++      await pool.query(
++        `update schedules set start_time = $2::time, room = $3, teacher_id = $4 where id = $1`,
++        [
++          args[0],
++          resultOk.schedule.startTime,
++          resultOk.schedule.room,
++          resultOk.schedule.teacherId,
++        ],
++      );
++      return null;
++    }
++    if (name === "updateProfileName") {
++      const profileId = args[0] as string;
++      if (actor.role !== "director" && profileId !== actor.userId) {
++        return "forbidden";
++      }
++      const updated = result as { ok: true; profile: { name: string } };
++      await pool.query(
++        `update profiles set name = $2, updated_at = now() where id = $1`,
++        [profileId, updated.profile.name],
++      );
++      return null;
++    }
++    if (name === "updateAcademySettings") {
++      if (actor.role !== "director") return "forbidden";
++      const settings = (result as { ok: true; settings: AcademySettings } | undefined)
++        ?.settings;
++      if (!settings) return "no settings result";
++      await pool.query(
++        `insert into academy_settings (id, rooms, fees, open_weekdays, updated_at)
++         values (1, $1, $2::jsonb, $3, now())
++         on conflict (id) do update set
++           rooms = excluded.rooms,
++           fees = excluded.fees,
++           open_weekdays = excluded.open_weekdays,
++           updated_at = now()`,
++        [settings.rooms, JSON.stringify(settings.fees), settings.openWeekdays],
++      );
++      return null;
++    }
++    return null;
++  } catch (e) {
++    return pgError(e);
++  }
++}
+diff --git a/apps/web/lib/db/pool.ts b/apps/web/lib/db/pool.ts
+new file mode 100644
+index 0000000..5dec719
+--- /dev/null
++++ b/apps/web/lib/db/pool.ts
+@@ -0,0 +1,9 @@
++import { Pool } from "pg";
++import { databaseUrl } from "./config";
++
++let pool: Pool | null = null;
++
++export function getPool(): Pool {
++  if (!pool) pool = new Pool({ connectionString: databaseUrl() });
++  return pool;
++}
+diff --git a/apps/web/lib/db/pull.ts b/apps/web/lib/db/pull.ts
+new file mode 100644
+index 0000000..185abf5
+--- /dev/null
++++ b/apps/web/lib/db/pull.ts
+@@ -0,0 +1,225 @@
++import { normalizeAcademySettings } from "@/lib/academy-settings";
++import type { SessionUser } from "@/lib/db/access";
++import { studentWhereClause } from "@/lib/db/access";
++import { getPool } from "@/lib/db/pool";
++import type {
++  AcademySettings,
++  Hold,
++  Lesson,
++  Pass,
++  PayMethod,
++  Schedule,
++  Student,
++} from "@/lib/types";
++
++export type PullPayload = {
++  profiles: {
++    id: string;
++    role: "director" | "teacher";
++    name: string;
++    loginId: string;
++    password: string;
++  }[];
++  students: Student[];
++  passes: Pass[];
++  lessons: Lesson[];
++  holds: Hold[];
++  schedules: Schedule[];
++  settings?: AcademySettings;
++};
++
++export async function pullStoreData(actor: SessionUser): Promise<PullPayload> {
++  const pool = getPool();
++  const where = studentWhereClause("s", actor);
++
++  const profilesRes = await pool.query<{
++    id: string;
++    role: "director" | "teacher";
++    name: string;
++    login_id: string;
++  }>("select id, role, name, login_id from profiles order by name");
++
++  const studentsRes = await pool.query<{
++    id: string;
++    name: string;
++    phone: string;
++    guardian_phone: string;
++    photo_url: string;
++    memo: string;
++    teacher_id: string;
++    status: "active" | "archived";
++  }>(`select s.id, s.name, s.phone, s.guardian_phone, s.photo_url, s.memo,
++            s.teacher_id, s.status
++     from students s where ${where.sql}`, where.params);
++
++  const studentIds = studentsRes.rows.map((r) => r.id);
++  const idFilter =
++    actor.role === "director"
++      ? { sql: "TRUE", params: [] as unknown[] }
++      : studentIds.length
++        ? {
++            sql: `student_id = any($1::uuid[])`,
++            params: [studentIds] as unknown[],
++          }
++        : { sql: "FALSE", params: [] as unknown[] };
++
++  const [passesRes, lessonsRes, holdsRes, schedulesRes, settingsRes] =
++    await Promise.all([
++      pool.query<{
++        id: string;
++        student_id: string;
++        teacher_id: string;
++        months: 1 | 2 | 3 | 6 | 12;
++        total_lessons: number;
++        paid_on: string;
++        start_on: string;
++        end_on: string;
++        paid_amount: number;
++        pay_method: PayMethod;
++        memo: string;
++        status: Pass["status"];
++      }>(
++        `select id, student_id, teacher_id, months, total_lessons, paid_on::text,
++                start_on::text, end_on::text, paid_amount, pay_method, memo, status
++         from passes where ${idFilter.sql}`,
++        idFilter.params,
++      ),
++      pool.query<{
++        id: string;
++        pass_id: string;
++        student_id: string;
++        teacher_id: string;
++        taught_at: Date;
++        kind: Lesson["kind"];
++        status: Lesson["status"];
++        content: string;
++        note: string;
++      }>(
++        `select id, pass_id, student_id, teacher_id, taught_at, kind, status, content, note
++         from lessons where ${idFilter.sql}`,
++        idFilter.params,
++      ),
++      pool.query<{
++        id: string;
++        pass_id: string;
++        days: number;
++        start_on: string;
++        end_on: string;
++        created_by: string;
++      }>(
++        actor.role === "director"
++          ? `select h.id, h.pass_id, h.days, h.start_on::text, h.end_on::text, h.created_by
++             from holds h`
++          : `select h.id, h.pass_id, h.days, h.start_on::text, h.end_on::text, h.created_by
++             from holds h
++             join passes p on p.id = h.pass_id
++             where p.student_id = any($1::uuid[])`,
++        actor.role === "director" ? [] : [studentIds],
++      ),
++      pool.query<{
++        id: string;
++        student_id: string;
++        teacher_id: string;
++        weekday: number;
++        start_time: string;
++        room: string;
++        active: boolean;
++      }>(
++        `select id, student_id, teacher_id, weekday, start_time::text, room, active
++         from schedules where ${idFilter.sql}`,
++        idFilter.params,
++      ),
++      pool.query<{
++        rooms: string[];
++        fees: AcademySettings["fees"];
++        open_weekdays: number[];
++      }>(
++        `select rooms, fees, open_weekdays from academy_settings where id = 1`,
++      ),
++    ]);
++
++  const settingsRow = settingsRes.rows[0];
++  const settings = settingsRow
++    ? normalizeAcademySettings({
++        rooms: settingsRow.rooms,
++        fees: settingsRow.fees,
++        openWeekdays: settingsRow.open_weekdays,
++      })
++    : undefined;
++
++  return {
++    profiles: profilesRes.rows.map((p) => ({
++      id: p.id,
++      role: p.role,
++      name: p.name,
++      loginId: p.login_id,
++      password: "",
++    })),
++    students: studentsRes.rows.map(
++      (s): Student => ({
++        id: s.id,
++        name: s.name,
++        phone: s.phone,
++        guardianPhone: s.guardian_phone ?? "",
++        photoUrl: s.photo_url ?? "",
++        memo: s.memo ?? "",
++        teacherId: s.teacher_id,
++        status: s.status,
++      }),
++    ),
++    passes: passesRes.rows.map(
++      (row): Pass => ({
++        id: row.id,
++        studentId: row.student_id,
++        teacherId: row.teacher_id,
++        months: row.months,
++        totalLessons: row.total_lessons,
++        paidOn: row.paid_on,
++        startOn: row.start_on,
++        endOn: row.end_on,
++        paidAmount: row.paid_amount,
++        payMethod: row.pay_method ?? "card",
++        memo: row.memo ?? "",
++        status: row.status,
++      }),
++    ),
++    lessons: lessonsRes.rows.map(
++      (l): Lesson => ({
++        id: l.id,
++        passId: l.pass_id,
++        studentId: l.student_id,
++        teacherId: l.teacher_id,
++        taughtAt:
++          l.taught_at instanceof Date
++            ? l.taught_at.toISOString()
++            : String(l.taught_at),
++        kind: l.kind,
++        status: l.status,
++        content: l.content ?? "",
++        note: l.note ?? "",
++      }),
++    ),
++    holds: holdsRes.rows.map(
++      (h): Hold => ({
++        id: h.id,
++        passId: h.pass_id,
++        days: h.days,
++        startOn: h.start_on,
++        endOn: h.end_on,
++        createdBy: h.created_by,
++      }),
++    ),
++    schedules: schedulesRes.rows.map(
++      (s): Schedule => ({
++        id: s.id,
++        studentId: s.student_id,
++        teacherId: s.teacher_id,
++        weekday: s.weekday,
++        startTime: String(s.start_time).slice(0, 5),
++        room: s.room,
++        active: s.active,
++      }),
++    ),
++    settings,
++  };
++}
+diff --git a/apps/web/lib/db/session.test.ts b/apps/web/lib/db/session.test.ts
+new file mode 100644
+index 0000000..a0b7a47
+--- /dev/null
++++ b/apps/web/lib/db/session.test.ts
+@@ -0,0 +1,23 @@
++import { describe, expect, it } from "vitest";
++import { signSession, verifySession } from "./session";
++
++const SECRET = "test-secret-at-least-16";
++
++describe("session", () => {
++  it("round-trips userId", () => {
++    const token = signSession("user-1", SECRET, 1_000_000);
++    expect(verifySession(token, SECRET, 1_000_000)).toEqual({ userId: "user-1" });
++  });
++
++  it("rejects tampered token", () => {
++    const token = signSession("user-1", SECRET, 1_000_000);
++    expect(verifySession(token + "x", SECRET, 1_000_000)).toBeNull();
++  });
++
++  it("rejects expired token", () => {
++    const token = signSession("user-1", SECRET, 1_000_000);
++    expect(
++      verifySession(token, SECRET, 1_000_000 + 8 * 24 * 60 * 60 * 1000),
++    ).toBeNull();
++  });
++});
+diff --git a/apps/web/lib/db/session.ts b/apps/web/lib/db/session.ts
+new file mode 100644
+index 0000000..b75f3a7
+--- /dev/null
++++ b/apps/web/lib/db/session.ts
+@@ -0,0 +1,51 @@
++import { createHmac, timingSafeEqual } from "node:crypto";
++
++export const COOKIE_NAME = "piano_session";
++const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
++
++function b64url(buf: Buffer | string): string {
++  return Buffer.from(buf)
++    .toString("base64")
++    .replace(/\+/g, "-")
++    .replace(/\//g, "_")
++    .replace(/=+$/, "");
++}
++
++function fromB64url(s: string): Buffer {
++  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
++  return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
++}
++
++export function signSession(
++  userId: string,
++  secret: string,
++  nowMs = Date.now(),
++): string {
++  const exp = nowMs + MAX_AGE_MS;
++  const payload = b64url(`${userId}.${exp}`);
++  const sig = b64url(createHmac("sha256", secret).update(payload).digest());
++  return `${payload}.${sig}`;
++}
++
++export function verifySession(
++  token: string,
++  secret: string,
++  nowMs = Date.now(),
++): { userId: string } | null {
++  const parts = token.split(".");
++  if (parts.length !== 2) return null;
++  const [payload, sig] = parts;
++  const expected = b64url(
++    createHmac("sha256", secret).update(payload).digest(),
++  );
++  const a = Buffer.from(sig);
++  const b = Buffer.from(expected);
++  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
++  const raw = fromB64url(payload).toString("utf8");
++  const dot = raw.lastIndexOf(".");
++  if (dot < 0) return null;
++  const userId = raw.slice(0, dot);
++  const exp = Number(raw.slice(dot + 1));
++  if (!userId || !Number.isFinite(exp) || nowMs > exp) return null;
++  return { userId };
++}
+diff --git a/apps/web/lib/db/sync.ts b/apps/web/lib/db/sync.ts
+new file mode 100644
+index 0000000..01ce876
+--- /dev/null
++++ b/apps/web/lib/db/sync.ts
+@@ -0,0 +1,192 @@
++import { addCalendarMonths, defaultTotalLessons, isoWeekday } from "@/lib/domain";
++import { DEMO_USERS } from "@/lib/db/demo-users";
++import type { PullPayload } from "@/lib/db/pull";
++import { DemoStore, todayIso } from "@/lib/store/demo-store";
++import type { Profile } from "@/lib/types";
++
++async function readJson<T>(res: Response): Promise<T | null> {
++  return (await res.json().catch(() => null)) as T | null;
++}
++
++export async function pullStore(store: DemoStore): Promise<string | null> {
++  const res = await fetch("/api/store/pull", { method: "POST" });
++  const body = await readJson<{
++    ok?: boolean;
++    reason?: string;
++    data?: PullPayload;
++  }>(res);
++  if (res.status === 401) return "unauthorized";
++  if (!res.ok || !body?.ok || !body.data) {
++    return body?.reason ?? `pull ${res.status}`;
++  }
++  store.ingest(body.data);
++  return null;
++}
++
++export async function persistMutation(
++  name: string,
++  args: unknown[],
++  result?: unknown,
++): Promise<string | null> {
++  const res = await fetch("/api/store/mutate", {
++    method: "POST",
++    headers: { "content-type": "application/json" },
++    body: JSON.stringify({ name, args, result }),
++  });
++  const body = await readJson<{ ok?: boolean; reason?: string }>(res);
++  if (res.status === 401) return "unauthorized";
++  if (!res.ok || !body?.ok) return body?.reason ?? `mutate ${res.status}`;
++  return null;
++}
++
++async function ensureDemoUsers(): Promise<string | null> {
++  const res = await fetch("/api/bootstrap", { method: "POST" });
++  const body = await readJson<{ ok?: boolean; reason?: string }>(res);
++  if (!res.ok || !body?.ok) return body?.reason ?? `bootstrap ${res.status}`;
++  return null;
++}
++
++export async function fetchMe(): Promise<Profile | null> {
++  const res = await fetch("/api/auth/me");
++  if (!res.ok) return null;
++  const body = await readJson<{
++    ok?: boolean;
++    profile?: Profile;
++  }>(res);
++  return body?.ok && body.profile ? body.profile : null;
++}
++
++export async function logoutRemote(): Promise<void> {
++  await fetch("/api/auth/logout", { method: "POST" });
++}
++
++export async function loginRemote(
++  loginId: string,
++  password: string,
++): Promise<{ ok: true; profile: Profile } | { ok: false; reason: string }> {
++  const res = await fetch("/api/auth/login", {
++    method: "POST",
++    headers: { "content-type": "application/json" },
++    body: JSON.stringify({ loginId, password }),
++  });
++  const body = await readJson<{
++    ok?: boolean;
++    reason?: string;
++    profile?: Profile;
++  }>(res);
++  if (!res.ok || !body?.ok || !body.profile) {
++    return { ok: false, reason: body?.reason ?? `login ${res.status}` };
++  }
++  return { ok: true, profile: body.profile };
++}
++
++export async function bootstrapAuth(
++  loginId: string,
++  password: string,
++): Promise<{ ok: true; profile: Profile } | { ok: false; reason: string }> {
++  const bootErr = await ensureDemoUsers();
++  const first = await loginRemote(loginId, password);
++  if (first.ok) return first;
++  if (!DEMO_USERS[loginId]) return first;
++  if (bootErr) {
++    return { ok: false, reason: `${first.reason} — ${bootErr}` };
++  }
++  return first;
++}
++
++export async function seedIfEmpty(
++  store: DemoStore,
++  resume?: { loginId: string; password: string },
++): Promise<string | null> {
++  if (store.students.length > 0) return null;
++
++  const directorLogin = await loginRemote("director", "director");
++  if (!directorLogin.ok) return `director login for seed failed: ${directorLogin.reason}`;
++
++  const pullErr = await pullStore(store);
++  if (pullErr) return pullErr;
++  if (store.students.length > 0) {
++    if (resume) await loginRemote(resume.loginId, resume.password);
++    return null;
++  }
++
++  let yuna = store.teachers().find((t) => t.name === "유나");
++  let minsu = store.teachers().find((t) => t.name === "민수");
++  if (!yuna || !minsu) {
++    const bootErr = await ensureDemoUsers();
++    if (bootErr) return bootErr;
++    const again = await pullStore(store);
++    if (again) return again;
++    yuna = store.teachers().find((t) => t.name === "유나");
++    minsu = store.teachers().find((t) => t.name === "민수");
++  }
++  const director = store.profiles.find((p) => p.role === "director");
++  if (!yuna || !minsu || !director) {
++    return "profiles missing — bootstrap demo users first";
++  }
++
++  const today = todayIso();
++  const weekday = isoWeekday(today);
++  const roster = [
++    { name: "정인", phone: "010-1010-2020", teacherId: yuna.id, months: 3 as const, startTime: "10:00", room: "홀", extraDone: 10, payMethod: "card" as const, memo: "신규 등록" },
++    { name: "김서연", phone: "010-1111-2222", teacherId: yuna.id, months: 2 as const, startTime: "14:00", room: "레슨실1", extraDone: 3, payMethod: "cash" as const, memo: "기존 수강생" },
++    { name: "이도윤", phone: "010-2222-3333", teacherId: yuna.id, months: 6 as const, startTime: "15:00", room: "레슨실1", extraDone: 8, payMethod: "card" as const, memo: "신규 등록" },
++    { name: "박하은", phone: "010-3333-4444", teacherId: yuna.id, months: 1 as const, startTime: "16:00", room: "레슨실2", extraDone: 1, payMethod: "cash" as const, memo: "체험 후 등록" },
++    { name: "최민준", phone: "010-4444-5555", teacherId: minsu.id, months: 12 as const, startTime: "11:00", room: "홀", extraDone: 4, payMethod: "card" as const, memo: "신규 등록" },
++  ];
++
++  for (const row of roster) {
++    const student = store.addStudent({
++      name: row.name,
++      phone: row.phone,
++      teacherId: row.teacherId,
++    });
++    const errStudent = await persistMutation("addStudent", [], student);
++    if (errStudent) return errStudent;
++
++    const startOn = addCalendarMonths(today, -row.months);
++    const created = store.createPass({
++      studentId: student.id,
++      actorId: director.id,
++      months: row.months,
++      paidOn: today,
++      startOn,
++      paidAmount: row.months * 120000,
++      memo: row.memo,
++      payMethod: row.payMethod,
++      totalLessons: defaultTotalLessons(row.months),
++    });
++    if (!created.ok) return created.reason;
++    const errPass = await persistMutation("createPass", [], created);
++    if (errPass) return errPass;
++
++    for (let i = 0; i < row.extraDone; i++) {
++      const lesson = store.completeLesson(created.pass.id, director.id, {
++        teacherId: row.teacherId,
++      });
++      if (!lesson.ok) return lesson.reason;
++      const errLesson = await persistMutation(
++        "completeLesson",
++        [created.pass.id, director.id, { teacherId: row.teacherId }],
++        lesson,
++      );
++      if (errLesson) return errLesson;
++    }
++
++    const schedule = store.addSchedule({
++      studentId: student.id,
++      weekday,
++      startTime: row.startTime,
++      room: row.room,
++      teacherId: row.teacherId,
++    });
++    const errSch = await persistMutation("addSchedule", [], schedule);
++    if (errSch) return errSch;
++  }
++
++  if (resume) {
++    const back = await loginRemote(resume.loginId, resume.password);
++    if (!back.ok) return back.reason;
++  }
++  return null;
++}
+diff --git a/apps/web/next.config.ts b/apps/web/next.config.ts
+index ee00edb..fe390a0 100644
+--- a/apps/web/next.config.ts
++++ b/apps/web/next.config.ts
+@@ -18,14 +18,12 @@ function loadEnvFile(file: string, overwrite: boolean) {
+ const webDir = process.cwd();
+ loadEnvFile(resolve(webDir, "../../.env"), false);
+ loadEnvFile(resolve(webDir, ".env.local"), true);
+ 
+ const nextConfig: NextConfig = {
++  output: "standalone",
+   env: {
+-    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
+-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:
+-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "",
+-    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "",
++    NEXT_PUBLIC_USE_DB: process.env.NEXT_PUBLIC_USE_DB ?? "",
+   },
+ };
+ 
+ export default nextConfig;
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 26f5d70..8af6453 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -10,26 +10,29 @@
+     "lint": "eslint",
+     "test": "vitest run",
+     "test:watch": "vitest"
+   },
+   "dependencies": {
+-    "@supabase/supabase-js": "^2.112.4",
++    "bcryptjs": "^3.0.3",
+     "class-variance-authority": "^0.7.1",
+     "clsx": "^2.1.1",
+     "lucide-react": "^1.34.0",
+     "next": "16.3.3",
+     "next-themes": "^0.4.6",
++    "pg": "^8.23.0",
+     "radix-ui": "^1.6.7",
+     "react": "19.2.8",
+     "react-dom": "19.2.8",
+     "sonner": "^2.0.8",
+     "tailwind-merge": "^3.6.0",
+     "tw-animate-css": "^1.4.0"
+   },
+   "devDependencies": {
+     "@tailwindcss/postcss": "^4",
++    "@types/bcryptjs": "^2.4.6",
+     "@types/node": "^20",
++    "@types/pg": "^8.23.1",
+     "@types/react": "^19",
+     "@types/react-dom": "^19",
+     "eslint": "^9",
+     "eslint-config-next": "16.3.3",
+     "tailwindcss": "^4",
+diff --git a/compose.yaml b/compose.yaml
+new file mode 100644
+index 0000000..adf9f0e
+--- /dev/null
++++ b/compose.yaml
+@@ -0,0 +1,40 @@
++services:
++  db:
++    image: postgres:16-alpine
++    environment:
++      POSTGRES_USER: ${POSTGRES_USER:-postgres}
++      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
++      POSTGRES_DB: ${POSTGRES_DB:-pianist}
++    ports:
++      - "${POSTGRES_PORT:-5432}:5432"
++    volumes:
++      - pgdata:/var/lib/postgresql/data
++    healthcheck:
++      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
++      interval: 5s
++      timeout: 5s
++      retries: 10
++
++  web:
++    build:
++      context: .
++      dockerfile: apps/web/Dockerfile
++      args:
++        NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
++    environment:
++      NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
++      DATABASE_URL: ${DATABASE_URL}
++      SESSION_SECRET: ${SESSION_SECRET}
++    ports:
++      - "${PORT:-3000}:3000"
++    depends_on:
++      db:
++        condition: service_healthy
++    restart: unless-stopped
++    develop:
++      watch:
++        - action: rebuild
++          path: ./apps/web
++
++volumes:
++  pgdata:
+diff --git a/db/migrations/20260908100000_init.sql b/db/migrations/20260908100000_init.sql
+new file mode 100644
+index 0000000..258d978
+--- /dev/null
++++ b/db/migrations/20260908100000_init.sql
+@@ -0,0 +1,307 @@
++-- Piano academy schema for direct Postgres (no Supabase auth/RLS).
++
++create extension if not exists "pgcrypto";
++
++create type public.user_role as enum ('director', 'teacher');
++create type public.pass_status as enum ('active', 'held', 'expired', 'cancelled');
++create type public.lesson_kind as enum ('regular', 'makeup');
++create type public.lesson_status as enum ('done', 'void');
++create type public.student_status as enum ('active', 'archived');
++
++create table public.profiles (
++  id uuid primary key default gen_random_uuid(),
++  login_id text not null unique,
++  password_hash text not null,
++  role public.user_role not null,
++  name text not null,
++  created_at timestamptz not null default now(),
++  updated_at timestamptz not null default now()
++);
++
++create table public.students (
++  id uuid primary key default gen_random_uuid(),
++  name text not null,
++  phone text not null default '',
++  guardian_phone text not null default '',
++  photo_url text not null default '',
++  memo text not null default '',
++  teacher_id uuid not null references public.profiles (id),
++  status public.student_status not null default 'active',
++  created_at timestamptz not null default now(),
++  updated_at timestamptz not null default now()
++);
++
++create table public.passes (
++  id uuid primary key default gen_random_uuid(),
++  student_id uuid not null references public.students (id) on delete cascade,
++  teacher_id uuid not null references public.profiles (id),
++  months int not null check (months in (1, 2, 3, 6, 12)),
++  total_lessons int not null check (total_lessons > 0),
++  paid_on date not null,
++  start_on date not null,
++  end_on date not null,
++  paid_amount int not null default 0,
++  pay_method text not null default 'card' check (pay_method in ('card', 'cash')),
++  memo text not null default '',
++  status public.pass_status not null default 'active',
++  created_at timestamptz not null default now(),
++  updated_at timestamptz not null default now()
++);
++
++create table public.lessons (
++  id uuid primary key default gen_random_uuid(),
++  pass_id uuid not null references public.passes (id) on delete cascade,
++  student_id uuid not null references public.students (id) on delete cascade,
++  teacher_id uuid not null references public.profiles (id),
++  taught_at timestamptz not null default now(),
++  kind public.lesson_kind not null default 'regular',
++  status public.lesson_status not null default 'done',
++  content text not null default '',
++  note text not null default '',
++  created_at timestamptz not null default now()
++);
++
++create table public.holds (
++  id uuid primary key default gen_random_uuid(),
++  pass_id uuid not null references public.passes (id) on delete cascade,
++  days int not null check (days >= 1),
++  start_on date not null,
++  end_on date not null,
++  created_by uuid not null references public.profiles (id),
++  created_at timestamptz not null default now()
++);
++
++create table public.schedules (
++  id uuid primary key default gen_random_uuid(),
++  student_id uuid not null references public.students (id) on delete cascade,
++  teacher_id uuid not null references public.profiles (id),
++  weekday int not null check (weekday between 0 and 6),
++  start_time time not null,
++  room text not null default '',
++  active boolean not null default true,
++  created_at timestamptz not null default now()
++);
++
++create table public.academy_settings (
++  id int primary key default 1 check (id = 1),
++  rooms text[] not null default array['홀', '레슨실1', '레슨실2'],
++  fees jsonb not null default '{"1":120000,"2":240000,"3":360000,"6":720000,"12":1440000}'::jsonb,
++  open_weekdays int[] not null default array[1, 2, 3, 4, 5, 6],
++  updated_at timestamptz not null default now()
++);
++
++insert into public.academy_settings (id) values (1) on conflict (id) do nothing;
++
++create table public.student_teacher_history (
++  id uuid primary key default gen_random_uuid(),
++  student_id uuid not null references public.students (id) on delete cascade,
++  teacher_id uuid not null references public.profiles (id),
++  started_at timestamptz not null default now(),
++  ended_at timestamptz
++);
++
++create index students_teacher_id_idx on public.students (teacher_id);
++create index passes_student_id_idx on public.passes (student_id);
++create index lessons_pass_id_idx on public.lessons (pass_id);
++create index schedules_student_id_idx on public.schedules (student_id);
++create index schedules_teacher_id_idx on public.schedules (teacher_id);
++
++create or replace function public.is_director(p_actor_id uuid)
++returns boolean
++language sql
++stable
++as $$
++  select exists (
++    select 1 from public.profiles p
++    where p.id = p_actor_id and p.role = 'director'
++  );
++$$;
++
++create or replace function public.remaining_lessons(p_pass_id uuid)
++returns int
++language sql
++stable
++as $$
++  select greatest(
++    0,
++    (select total_lessons from public.passes where id = p_pass_id)
++    - (select count(*)::int from public.lessons
++       where pass_id = p_pass_id and status = 'done')
++  );
++$$;
++
++create or replace function public.can_access_student(p_actor_id uuid, p_student_id uuid)
++returns boolean
++language sql
++stable
++as $$
++  select public.is_director(p_actor_id)
++    or exists (
++      select 1 from public.students st
++      where st.id = p_student_id and st.teacher_id = p_actor_id
++    )
++    or exists (
++      select 1 from public.schedules sc
++      where sc.student_id = p_student_id and sc.teacher_id = p_actor_id and sc.active
++    );
++$$;
++
++create or replace function public.complete_lesson(
++  p_actor_id uuid,
++  p_pass_id uuid,
++  p_content text default '',
++  p_note text default '',
++  p_teacher_id uuid default null
++)
++returns public.lessons
++language plpgsql
++as $$
++declare
++  v_pass public.passes;
++  v_student public.students;
++  v_teacher_id uuid;
++  v_remaining int;
++  v_lesson public.lessons;
++begin
++  select * into v_pass from public.passes where id = p_pass_id;
++  if not found then raise exception 'no_pass'; end if;
++  select * into v_student from public.students where id = v_pass.student_id;
++
++  if public.is_director(p_actor_id) then
++    v_teacher_id := coalesce(p_teacher_id, v_student.teacher_id);
++  else
++    v_teacher_id := p_actor_id;
++    if not public.can_access_student(p_actor_id, v_student.id) then
++      raise exception 'forbidden';
++    end if;
++  end if;
++
++  if not exists (
++    select 1 from public.profiles p where p.id = v_teacher_id and p.role = 'teacher'
++  ) then raise exception 'no_teacher'; end if;
++  if v_pass.status = 'held' then raise exception 'held'; end if;
++  if v_pass.status = 'cancelled' then raise exception 'cancelled'; end if;
++  if current_date > v_pass.end_on then raise exception 'expired'; end if;
++  v_remaining := public.remaining_lessons(p_pass_id);
++  if v_remaining <= 0 then raise exception 'no_remaining'; end if;
++
++  insert into public.lessons (
++    pass_id, student_id, teacher_id, kind, status, content, note
++  ) values (
++    v_pass.id, v_student.id, v_teacher_id, 'regular', 'done',
++    coalesce(p_content, ''), coalesce(p_note, '')
++  ) returning * into v_lesson;
++  return v_lesson;
++end;
++$$;
++
++create or replace function public.void_lesson(p_actor_id uuid, p_lesson_id uuid)
++returns void
++language plpgsql
++as $$
++declare
++  v_lesson public.lessons;
++begin
++  select * into v_lesson from public.lessons where id = p_lesson_id;
++  if not found then raise exception 'no_lesson'; end if;
++  if not public.can_access_student(p_actor_id, v_lesson.student_id) then
++    raise exception 'forbidden';
++  end if;
++  if v_lesson.status = 'void' then raise exception 'already_void'; end if;
++  update public.lessons set status = 'void' where id = p_lesson_id;
++end;
++$$;
++
++create or replace function public.apply_hold(
++  p_actor_id uuid, p_pass_id uuid, p_days int
++)
++returns public.passes
++language plpgsql
++as $$
++declare
++  v_pass public.passes;
++  v_student public.students;
++begin
++  if p_days < 1 then raise exception 'bad_days'; end if;
++  select * into v_pass from public.passes where id = p_pass_id;
++  if not found then raise exception 'no_pass'; end if;
++  select * into v_student from public.students where id = v_pass.student_id;
++  if not public.can_access_student(p_actor_id, v_student.id) then
++    raise exception 'forbidden';
++  end if;
++  if v_pass.status = 'cancelled' then raise exception 'cancelled'; end if;
++
++  update public.passes
++    set end_on = end_on + p_days, status = 'held', updated_at = now()
++    where id = p_pass_id
++    returning * into v_pass;
++
++  insert into public.holds (pass_id, days, start_on, end_on, created_by)
++  values (p_pass_id, p_days, current_date, current_date + p_days, p_actor_id);
++
++  return v_pass;
++end;
++$$;
++
++create or replace function public.release_hold(p_actor_id uuid, p_pass_id uuid)
++returns public.passes
++language plpgsql
++as $$
++declare
++  v_pass public.passes;
++  v_student public.students;
++begin
++  select * into v_pass from public.passes where id = p_pass_id;
++  if not found then raise exception 'no_pass'; end if;
++  select * into v_student from public.students where id = v_pass.student_id;
++  if not public.can_access_student(p_actor_id, v_student.id) then
++    raise exception 'forbidden';
++  end if;
++  if v_pass.status <> 'held' then raise exception 'not_held'; end if;
++  update public.passes
++    set status = 'active', updated_at = now()
++    where id = p_pass_id
++    returning * into v_pass;
++  return v_pass;
++end;
++$$;
++
++create or replace function public.create_pass(
++  p_actor_id uuid,
++  p_student_id uuid,
++  p_months int,
++  p_paid_on date,
++  p_paid_amount int,
++  p_memo text default '',
++  p_pay_method text default 'card',
++  p_start_on date default null,
++  p_total_lessons int default null
++)
++returns public.passes
++language plpgsql
++as $$
++declare
++  v_student public.students;
++  v_pass public.passes;
++  v_start date;
++  v_total int;
++begin
++  select * into v_student from public.students where id = p_student_id;
++  if not found then raise exception 'no_student'; end if;
++  if not public.can_access_student(p_actor_id, v_student.id) then
++    raise exception 'forbidden';
++  end if;
++  if p_months not in (1, 2, 3, 6, 12) then raise exception 'bad_months'; end if;
++  v_start := coalesce(p_start_on, p_paid_on);
++  v_total := coalesce(p_total_lessons, p_months * 4);
++  insert into public.passes (
++    student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
++    paid_amount, pay_method, memo, status
++  ) values (
++    v_student.id, v_student.teacher_id, p_months, v_total, p_paid_on, v_start,
++    (v_start + (p_months || ' months')::interval)::date,
++    p_paid_amount, coalesce(p_pay_method, 'card'), coalesce(p_memo, ''), 'active'
++  ) returning * into v_pass;
++  return v_pass;
++end;
++$$;
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 5cf0d06..6b47159 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -1,12 +1,12 @@
+ # Architecture
+ 
+ ## Stack
+ 
+ - **apps/web:** Next.js App Router, Tailwind, Vitest, Lucide, Sonner
+-- **상태:** `DemoStore` (in-memory) + optional Supabase sync
+-- **인증:** Supabase Auth (원격) / 로컬 데모 프로필
++- **상태:** `DemoStore` (in-memory) + optional Postgres sync via Next API
++- **인증:** httpOnly 세션 쿠키 (`piano_session`) + `profiles.password_hash` / 로컬 데모 프로필
+ 
+ ## Domain rules
+ 
+ - 잔여 = `total_lessons − count(done lessons)`. DB에 잔여 컬럼 없음.
+ - `total_lessons` 기본 = `months × 4`.
+@@ -16,31 +16,33 @@
+ 핵심 순수 함수: `apps/web/lib/domain/`.
+ 
+ ## Main tables
+ 
+ ```
+-profiles          id, role, name
++profiles          id, login_id, password_hash, role, name
+ students          id, name, phone, guardian_phone, photo_url, memo,
+                   teacher_id, status
+ passes            id, student_id, teacher_id, months, total_lessons,
+                   paid_on, start_on, end_on, paid_amount, pay_method,
+                   memo, status
+ lessons           id, pass_id, student_id, teacher_id, taught_at,
+                   kind, status, content, note
+ holds             id, pass_id, days, start_on, end_on, created_by
+-schedules         id, student_id, weekday, start_time, room, active
++schedules         id, student_id, teacher_id, weekday, start_time, room, active
+ academy_settings  rooms, fees, open_weekdays
+ ```
+ 
+-마이그레이션: `supabase/migrations/` (시간순).
++마이그레이션: `db/migrations/` (`npm run db:migrate`).
+ 
+ ## Notable app modules
+ 
+ | Path | Role |
+ |---|---|
+ | `lib/store/demo-store.ts` | 명령·조회 |
+-| `lib/supabase/sync.ts` | pull / persist |
++| `lib/db/sync.ts` | 클라 pull / persist (fetch) |
++| `lib/db/pull.ts` / `persist.ts` | 서버 동기화 |
++| `lib/db/session.ts` | 세션 쿠키 |
+ | `lib/schedule-draft.ts` | 요일 일괄·공통 시간 동기화 |
+ | `lib/photo.ts` | 사진 리사이즈·JPEG 압축 |
+ | `components/plus-one-provider.tsx` | `+1` 수업내용·비고 다이얼로그 |
+ | `components/weekday-schedule-editor.tsx` | 주간 수업 UI |
+ 
+diff --git a/package.json b/package.json
+index f4b6fec..58ef41b 100644
+--- a/package.json
++++ b/package.json
+@@ -2,8 +2,9 @@
+   "name": "piano-academy",
+   "private": true,
+   "scripts": {
+     "dev": "npm --prefix apps/web run dev",
+     "test": "npm --prefix apps/web test",
+-    "build": "npm --prefix apps/web run build"
++    "build": "npm --prefix apps/web run build",
++    "db:migrate": "bash scripts/db-migrate.sh"
+   }
+ }
+diff --git a/scripts/db-migrate.sh b/scripts/db-migrate.sh
+new file mode 100755
+index 0000000..7303bbf
+--- /dev/null
++++ b/scripts/db-migrate.sh
+@@ -0,0 +1,29 @@
++#!/usr/bin/env bash
++# Apply db/migrations via node+pg (psql optional).
++set -euo pipefail
++ROOT="$(cd "$(dirname "$0")/.." && pwd)"
++if [[ -f "$ROOT/.env" ]]; then
++  set -a
++  # shellcheck disable=SC1091
++  source "$ROOT/.env"
++  set +a
++fi
++: "${DATABASE_URL:?DATABASE_URL required}"
++cd "$ROOT/apps/web"
++node --input-type=module <<'EOF'
++import fs from "node:fs";
++import path from "node:path";
++import pg from "pg";
++
++const root = path.resolve("../..");
++const file = path.join(root, "db/migrations/20260908100000_init.sql");
++const sql = fs.readFileSync(file, "utf8");
++const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
++await client.connect();
++try {
++  await client.query(sql);
++  console.log("migrate ok");
++} finally {
++  await client.end();
++}
++EOF

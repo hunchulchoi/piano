@@ -1,0 +1,1285 @@
+diff --git a/README.md b/README.md
+index 627f253..9e6d1d0 100644
+--- a/README.md
++++ b/README.md
+@@ -4,13 +4,14 @@
+ 
+ ## Quick start
+ 
+ ```bash
+ cp .env.example .env   # DATABASE_URL, SESSION_SECRET 채움
+-npm run db:migrate
+ cd apps/web && npm i
+-npm test               # 루트에서도 가능
++cd ../..
++npm run db:migrate
++npm test
+ npm run dev            # http://localhost:3000
+ ```
+ 
+ `NEXT_PUBLIC_USE_DB=1`이면 Postgres. 없으면 in-memory `DemoStore`.
+ 
+diff --git a/apps/web/app/api/bootstrap/route.ts b/apps/web/app/api/bootstrap/route.ts
+index e430e1f..1e48029 100644
+--- a/apps/web/app/api/bootstrap/route.ts
++++ b/apps/web/app/api/bootstrap/route.ts
+@@ -4,20 +4,21 @@ import { hashPassword } from "@/lib/db/password";
+ import { getPool } from "@/lib/db/pool";
+ 
+ export async function POST() {
+   try {
+     const pool = getPool();
++    const { rows } = await pool.query<{ n: number }>(
++      "select count(*)::int as n from profiles",
++    );
++    if ((rows[0]?.n ?? 0) > 0) {
++      return NextResponse.json({ ok: true, skipped: true });
++    }
+     for (const [loginId, spec] of Object.entries(DEMO_USERS)) {
+       const passwordHash = await hashPassword(spec.password);
+       await pool.query(
+         `insert into profiles (login_id, password_hash, role, name)
+-         values ($1, $2, $3, $4)
+-         on conflict (login_id) do update set
+-           password_hash = excluded.password_hash,
+-           role = excluded.role,
+-           name = excluded.name,
+-           updated_at = now()`,
++         values ($1, $2, $3, $4)`,
+         [loginId, passwordHash, spec.role, spec.name],
+       );
+     }
+     return NextResponse.json({ ok: true });
+   } catch (e) {
+diff --git a/apps/web/app/api/store/seed/route.ts b/apps/web/app/api/store/seed/route.ts
+new file mode 100644
+index 0000000..e37e558
+--- /dev/null
++++ b/apps/web/app/api/store/seed/route.ts
+@@ -0,0 +1,112 @@
++import { NextResponse } from "next/server";
++import { AuthError, requireSession } from "@/lib/db/access";
++import { getPool } from "@/lib/db/pool";
++import { addCalendarMonths, defaultTotalLessons } from "@/lib/domain";
++
++function todayIso(): string {
++  return new Date().toISOString().slice(0, 10);
++}
++
++function isoWeekday(isoDate: string): number {
++  return new Date(`${isoDate}T12:00:00`).getDay();
++}
++
++export async function POST() {
++  try {
++    await requireSession();
++    const pool = getPool();
++    const { rows: countRows } = await pool.query<{ n: number }>(
++      "select count(*)::int as n from students",
++    );
++    if ((countRows[0]?.n ?? 0) > 0) {
++      return NextResponse.json({ ok: true, skipped: true });
++    }
++
++    const { rows: profiles } = await pool.query<{
++      id: string;
++      name: string;
++      role: string;
++      login_id: string;
++    }>("select id, name, role, login_id from profiles");
++
++    const byLogin = new Map(profiles.map((p) => [p.login_id, p]));
++    const yuna = byLogin.get("yuna");
++    const minsu = byLogin.get("minsu");
++    const director = profiles.find((p) => p.role === "director");
++    if (!yuna || !minsu || !director) {
++      return NextResponse.json(
++        { ok: false, reason: "profiles missing — run bootstrap first" },
++        { status: 400 },
++      );
++    }
++
++    const today = todayIso();
++    const weekday = isoWeekday(today);
++    const roster = [
++      { name: "정인", phone: "010-1010-2020", teacherId: yuna.id, months: 3 as const, startTime: "10:00", room: "홀", extraDone: 10, payMethod: "card", memo: "신규 등록" },
++      { name: "김서연", phone: "010-1111-2222", teacherId: yuna.id, months: 2 as const, startTime: "14:00", room: "레슨실1", extraDone: 3, payMethod: "cash", memo: "기존 수강생" },
++      { name: "이도윤", phone: "010-2222-3333", teacherId: yuna.id, months: 6 as const, startTime: "15:00", room: "레슨실1", extraDone: 8, payMethod: "card", memo: "신규 등록" },
++      { name: "박하은", phone: "010-3333-4444", teacherId: yuna.id, months: 1 as const, startTime: "16:00", room: "레슨실2", extraDone: 1, payMethod: "cash", memo: "체험 후 등록" },
++      { name: "최민준", phone: "010-4444-5555", teacherId: minsu.id, months: 12 as const, startTime: "11:00", room: "홀", extraDone: 4, payMethod: "card", memo: "신규 등록" },
++    ];
++
++    const client = await pool.connect();
++    try {
++      await client.query("begin");
++      for (const row of roster) {
++        const studentRes = await client.query<{ id: string }>(
++          `insert into students (name, phone, teacher_id)
++           values ($1,$2,$3) returning id`,
++          [row.name, row.phone, row.teacherId],
++        );
++        const studentId = studentRes.rows[0].id;
++        const startOn = addCalendarMonths(today, -row.months);
++        const passRes = await client.query<{ id: string }>(
++          `select id from create_pass(
++             $1::uuid, $2::uuid, $3::int, $4::date, $5::int, $6, $7, $8::date, $9::int
++           )`,
++          [
++            director.id,
++            studentId,
++            row.months,
++            today,
++            row.months * 120000,
++            row.memo,
++            row.payMethod,
++            startOn,
++            defaultTotalLessons(row.months),
++          ],
++        );
++        const passId = passRes.rows[0].id;
++        for (let i = 0; i < row.extraDone; i++) {
++          await client.query(
++            `select * from complete_lesson($1::uuid, $2::uuid, '', '', $3::uuid)`,
++            [director.id, passId, row.teacherId],
++          );
++        }
++        await client.query(
++          `insert into schedules (student_id, teacher_id, weekday, start_time, room, active)
++           values ($1,$2,$3,$4::time,$5,true)`,
++          [studentId, row.teacherId, weekday, row.startTime, row.room],
++        );
++      }
++      await client.query("commit");
++    } catch (e) {
++      await client.query("rollback");
++      throw e;
++    } finally {
++      client.release();
++    }
++
++    return NextResponse.json({ ok: true });
++  } catch (e) {
++    if (e instanceof AuthError) {
++      return NextResponse.json(
++        { ok: false, reason: e.message },
++        { status: 401 },
++      );
++    }
++    const reason = e instanceof Error ? e.message : "seed failed";
++    return NextResponse.json({ ok: false, reason }, { status: 500 });
++  }
++}
+diff --git a/apps/web/app/login/page.tsx b/apps/web/app/login/page.tsx
+index 350944c..3496223 100644
+--- a/apps/web/app/login/page.tsx
++++ b/apps/web/app/login/page.tsx
+@@ -1,36 +1,56 @@
+ "use client";
+ 
+ import { useApp } from "@/lib/app-context";
+ import { notifyError } from "@/lib/notify";
+-import { LogIn } from "lucide-react";
++import { LoaderCircle, LogIn } from "lucide-react";
+ import { useRouter } from "next/navigation";
+ import { FormEvent, useEffect, useState } from "react";
+ 
+ export default function LoginPage() {
+   const { login, user, ready, remote, remoteError } = useApp();
+   const router = useRouter();
+   const [loginId, setLoginId] = useState("yuna");
+   const [password, setPassword] = useState("yuna");
++  const [loggingInAs, setLoggingInAs] = useState<
++    "credentials" | "teacher" | "director" | null
++  >(null);
++  const isLoggingIn = loggingInAs !== null;
+ 
+   useEffect(() => {
+     if (!ready) return;
+     if (user) router.replace("/today");
+   }, [ready, user, router]);
+ 
+   useEffect(() => {
+-    if (remoteError) notifyError(`Supabase: ${remoteError}`);
++    if (remoteError) notifyError(`DB: ${remoteError}`);
+   }, [remoteError]);
+ 
+-  async function onSubmit(e: FormEvent) {
+-    e.preventDefault();
+-    const ok = await login(loginId, password);
+-    if (!ok) {
+-      notifyError("아이디 또는 비밀번호가 올바르지 않습니다.");
+-      return;
++  async function attemptLogin(
++    nextLoginId: string,
++    nextPassword: string,
++    source: "credentials" | "teacher" | "director",
++  ) {
++    if (isLoggingIn) return;
++    setLoggingInAs(source);
++    try {
++      const ok = await login(nextLoginId, nextPassword);
++      if (!ok) {
++        notifyError("아이디 또는 비밀번호가 올바르지 않습니다.");
++        setLoggingInAs(null);
++        return;
++      }
++      router.replace("/today");
++    } catch {
++      notifyError("로그인 중 오류가 발생했습니다. 다시 시도하세요.");
++      setLoggingInAs(null);
+     }
+-    router.replace("/today");
++  }
++
++  function onSubmit(e: FormEvent) {
++    e.preventDefault();
++    void attemptLogin(loginId, password, "credentials");
+   }
+ 
+   return (
+     <div className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6">
+       <p className="text-sm font-medium text-violet-700">수강 관리</p>
+@@ -38,55 +58,62 @@ export default function LoginPage() {
+       <form onSubmit={onSubmit} className="mt-8 flex flex-col gap-3">
+         <input
+           className="h-12 rounded-xl border border-zinc-200 px-3"
+           value={loginId}
+           onChange={(e) => setLoginId(e.target.value)}
++          disabled={isLoggingIn}
+           placeholder="아이디"
+           autoComplete="username"
+         />
+         <input
+           className="h-12 rounded-xl border border-zinc-200 px-3"
+           type="password"
+           value={password}
+           onChange={(e) => setPassword(e.target.value)}
++          disabled={isLoggingIn}
+           placeholder="비밀번호"
+           autoComplete="current-password"
+         />
+         <button
+           type="submit"
+-          className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-violet-700 font-semibold text-white"
++          disabled={isLoggingIn}
++          aria-busy={loggingInAs === "credentials"}
++          className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-violet-700 font-semibold text-white disabled:cursor-wait disabled:opacity-70"
+         >
+-          <LogIn className="size-4" />
+-          로그인
++          {loggingInAs === "credentials" ? (
++            <LoaderCircle className="size-4 animate-spin" />
++          ) : (
++            <LogIn className="size-4" />
++          )}
++          {loggingInAs === "credentials" ? "로그인 중…" : "로그인"}
+         </button>
+         <button
+           type="button"
+-          className="h-12 rounded-xl border border-zinc-200 text-sm font-medium"
+-          onClick={() => {
+-            void login("yuna", "yuna").then((ok) => {
+-              if (!ok) notifyError("아이디 또는 비밀번호가 올바르지 않습니다.");
+-              else router.replace("/today");
+-            });
+-          }}
++          disabled={isLoggingIn}
++          aria-busy={loggingInAs === "teacher"}
++          className="inline-flex h-12 items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm font-medium disabled:cursor-wait disabled:opacity-60"
++          onClick={() => void attemptLogin("yuna", "yuna", "teacher")}
+         >
+-          강사로 시작
++          {loggingInAs === "teacher" ? <LoaderCircle className="size-4 animate-spin" /> : null}
++          {loggingInAs === "teacher" ? "로그인 중…" : "강사로 시작"}
+         </button>
+         <button
+           type="button"
+-          className="h-12 rounded-xl border border-zinc-200 text-sm font-medium"
+-          onClick={() => {
+-            void login("director", "director").then((ok) => {
+-              if (!ok) notifyError("아이디 또는 비밀번호가 올바르지 않습니다.");
+-              else router.replace("/today");
+-            });
+-          }}
++          disabled={isLoggingIn}
++          aria-busy={loggingInAs === "director"}
++          className="inline-flex h-12 items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm font-medium disabled:cursor-wait disabled:opacity-60"
++          onClick={() => void attemptLogin("director", "director", "director")}
+         >
+-          원장으로 시작
++          {loggingInAs === "director" ? <LoaderCircle className="size-4 animate-spin" /> : null}
++          {loggingInAs === "director" ? "로그인 중…" : "원장으로 시작"}
+         </button>
++        <span className="sr-only" aria-live="polite">
++          {isLoggingIn ? "로그인 처리 중입니다." : ""}
++        </span>
+       </form>
+       <p className="mt-6 text-xs leading-5 text-zinc-500">
+-        {remote ? "Supabase 계정 (첫 로그인 시 자동 생성)" : "데모 계정"}
++        {remote ? "DB 계정 (첫 로그인 시 자동 생성)" : "데모 계정"}
+         <br />
+         강사 유나 — yuna / yuna
+         <br />
+         원장 — director / director
+       </p>
+diff --git a/apps/web/lib/app-context.tsx b/apps/web/lib/app-context.tsx
+index 1f9dc7b..949a38a 100644
+--- a/apps/web/lib/app-context.tsx
++++ b/apps/web/lib/app-context.tsx
+@@ -1,10 +1,11 @@
+ "use client";
+ 
+ import { createEmptyStore, createSeededStore, DemoStore, todayIso } from "@/lib/store/demo-store";
+ import { isRemoteDb } from "@/lib/db/config";
+ import {
++  UnauthorizedError,
+   bootstrapAuth,
+   fetchMe,
+   logoutRemote,
+   persistMutation,
+   pullStore,
+@@ -84,30 +85,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
+   const [ready, setReady] = useState(false);
+   const [version, setVersion] = useState(0);
+   const [remoteError, setRemoteError] = useState<string | null>(null);
+   const bump = useCallback(() => setVersion((v) => v + 1), []);
+ 
++  const clearRemoteSession = useCallback(() => {
++    setUser(null);
++    setRemoteError("unauthorized");
++  }, []);
++
+   const refresh = useCallback(async () => {
+     if (!remote) return null;
+-    const err = await pullStore(inner.current);
+-    if (err) setRemoteError(err);
+-    else setRemoteError(null);
+-    bump();
+-    return err;
+-  }, [bump, remote]);
++    try {
++      const err = await pullStore(inner.current);
++      if (err) setRemoteError(err);
++      else setRemoteError(null);
++      bump();
++      return err;
++    } catch (e) {
++      if (e instanceof UnauthorizedError) {
++        clearRemoteSession();
++        return "unauthorized";
++      }
++      throw e;
++    }
++  }, [bump, clearRemoteSession, remote]);
+ 
+   const store = useMemo(
+     () =>
+       wrapStore(inner.current, (name, args, result) => {
+         bump();
+         if (!remote) return;
+-        void persistMutation(name, args, result).then(async (err) => {
+-          if (err) setRemoteError(err);
+-          await refresh();
+-        });
++        void persistMutation(name, args, result)
++          .then(async (err) => {
++            if (err) setRemoteError(err);
++            await refresh();
++          })
++          .catch((e) => {
++            if (e instanceof UnauthorizedError) clearRemoteSession();
++            else setRemoteError(e instanceof Error ? e.message : "mutate failed");
++          });
+       }),
+-    [bump, refresh, remote],
++    [bump, clearRemoteSession, refresh, remote],
+   );
+ 
+   useEffect(() => {
+     void (async () => {
+       if (remote) {
+@@ -134,15 +153,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
+         if (!boot.ok) {
+           setRemoteError(boot.reason);
+           return false;
+         }
+         await refresh();
+-        const seedErr = await seedIfEmpty(inner.current, {
+-          loginId,
+-          password: mapped,
+-        });
+-        if (seedErr) setRemoteError(seedErr);
++        const seedErr = await seedIfEmpty();
++        if (seedErr) {
++          setRemoteError(seedErr);
++          return false;
++        }
+         const refreshError = await refresh();
+         const me = await fetchMe();
+         if (!me) {
+           setRemoteError(refreshError ?? "session missing after login");
+           return false;
+diff --git a/apps/web/lib/db/persist.ts b/apps/web/lib/db/persist.ts
+index 5db61b7..5939049 100644
+--- a/apps/web/lib/db/persist.ts
++++ b/apps/web/lib/db/persist.ts
+@@ -7,10 +7,22 @@ function pgError(e: unknown): string {
+     return String((e as { message: unknown }).message);
+   }
+   return "db error";
+ }
+ 
++async function assertStudentAccess(
++  actor: SessionUser,
++  studentId: string,
++): Promise<string | null> {
++  if (actor.role === "director") return null;
++  const { rows } = await getPool().query<{ ok: boolean }>(
++    `select public.can_access_student($1::uuid, $2::uuid) as ok`,
++    [actor.userId, studentId],
++  );
++  return rows[0]?.ok ? null : "forbidden";
++}
++
+ export async function persistMutation(
+   actor: SessionUser,
+   name: string,
+   args: unknown[],
+   result?: unknown,
+@@ -57,19 +69,27 @@ export async function persistMutation(
+     }
+     if (name === "createPass") {
+       const created = result as { ok: true; pass: Pass } | undefined;
+       const p = created?.pass;
+       if (!p) return "no pass result";
++      const denied = await assertStudentAccess(actor, p.studentId);
++      if (denied) return denied;
++      const { rows } = await pool.query<{ id: string; teacher_id: string }>(
++        `select id, teacher_id from students where id = $1`,
++        [p.studentId],
++      );
++      const student = rows[0];
++      if (!student) return "no_student";
+       await pool.query(
+         `insert into passes (
+           id, student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
+           paid_amount, pay_method, memo, status
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+         [
+           p.id,
+           p.studentId,
+-          p.teacherId,
++          student.teacher_id,
+           p.months,
+           p.totalLessons,
+           p.paidOn,
+           p.startOn,
+           p.endOn,
+@@ -81,10 +101,13 @@ export async function persistMutation(
+       );
+       return null;
+     }
+     if (name === "addStudent") {
+       const created = result as Student;
++      if (actor.role !== "director" && created.teacherId !== actor.userId) {
++        return "forbidden";
++      }
+       await pool.query(
+         `insert into students (
+           id, name, phone, guardian_phone, photo_url, memo, teacher_id, status
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+         [
+@@ -100,46 +123,80 @@ export async function persistMutation(
+       );
+       return null;
+     }
+     if (name === "addSchedule") {
+       const created = result as Schedule;
++      const denied = await assertStudentAccess(actor, created.studentId);
++      if (denied) return denied;
++      const { rows } = await pool.query<{ teacher_id: string }>(
++        `select teacher_id from students where id = $1`,
++        [created.studentId],
++      );
++      const student = rows[0];
++      if (!student) return "no_student";
++      const teacherId =
++        actor.role === "director"
++          ? created.teacherId || student.teacher_id
++          : actor.userId;
+       await pool.query(
+         `insert into schedules (
+           id, student_id, teacher_id, weekday, start_time, room, active
+         ) values ($1,$2,$3,$4,$5::time,$6,$7)`,
+         [
+           created.id,
+           created.studentId,
+-          created.teacherId,
++          teacherId,
+           created.weekday,
+           created.startTime,
+           created.room,
+           created.active,
+         ],
+       );
+       return null;
+     }
+     if (name === "assignTeacher") {
+-      await pool.query(`update students set teacher_id = $2, updated_at = now() where id = $1`, [
+-        args[0],
+-        args[1],
+-      ]);
++      if (actor.role !== "director") return "forbidden";
++      await pool.query(
++        `update students set teacher_id = $2, updated_at = now() where id = $1`,
++        [args[0], args[1]],
++      );
+       return null;
+     }
+     if (name === "removeSchedule") {
++      const { rows } = await pool.query<{ student_id: string }>(
++        `select student_id from schedules where id = $1`,
++        [args[0]],
++      );
++      const schedule = rows[0];
++      if (!schedule) return "no_schedule";
++      const denied = await assertStudentAccess(actor, schedule.student_id);
++      if (denied) return denied;
+       await pool.query(`delete from schedules where id = $1`, [args[0]]);
+       return null;
+     }
+     if (name === "updateSchedule") {
+       const resultOk = result as { ok: true; schedule: Schedule };
++      const { rows } = await pool.query<{ student_id: string; teacher_id: string }>(
++        `select student_id, teacher_id from schedules where id = $1`,
++        [args[0]],
++      );
++      const schedule = rows[0];
++      if (!schedule) return "no_schedule";
++      const denied = await assertStudentAccess(actor, schedule.student_id);
++      if (denied) return denied;
++      let teacherId = schedule.teacher_id;
++      if (resultOk.schedule.teacherId !== schedule.teacher_id) {
++        if (actor.role !== "director") return "forbidden";
++        teacherId = resultOk.schedule.teacherId;
++      }
+       await pool.query(
+         `update schedules set start_time = $2::time, room = $3, teacher_id = $4 where id = $1`,
+         [
+           args[0],
+           resultOk.schedule.startTime,
+           resultOk.schedule.room,
+-          resultOk.schedule.teacherId,
++          teacherId,
+         ],
+       );
+       return null;
+     }
+     if (name === "updateProfileName") {
+@@ -154,12 +211,13 @@ export async function persistMutation(
+       );
+       return null;
+     }
+     if (name === "updateAcademySettings") {
+       if (actor.role !== "director") return "forbidden";
+-      const settings = (result as { ok: true; settings: AcademySettings } | undefined)
+-        ?.settings;
++      const settings = (
++        result as { ok: true; settings: AcademySettings } | undefined
++      )?.settings;
+       if (!settings) return "no settings result";
+       await pool.query(
+         `insert into academy_settings (id, rooms, fees, open_weekdays, updated_at)
+          values (1, $1, $2::jsonb, $3, now())
+          on conflict (id) do update set
+@@ -169,10 +227,10 @@ export async function persistMutation(
+            updated_at = now()`,
+         [settings.rooms, JSON.stringify(settings.fees), settings.openWeekdays],
+       );
+       return null;
+     }
+-    return null;
++    return `unknown mutation: ${name}`;
+   } catch (e) {
+     return pgError(e);
+   }
+ }
+diff --git a/apps/web/lib/db/sync.ts b/apps/web/lib/db/sync.ts
+index 01ce876..ac8b885 100644
+--- a/apps/web/lib/db/sync.ts
++++ b/apps/web/lib/db/sync.ts
+@@ -1,23 +1,31 @@
+-import { addCalendarMonths, defaultTotalLessons, isoWeekday } from "@/lib/domain";
+-import { DEMO_USERS } from "@/lib/db/demo-users";
+ import type { PullPayload } from "@/lib/db/pull";
+-import { DemoStore, todayIso } from "@/lib/store/demo-store";
++import { DemoStore } from "@/lib/store/demo-store";
+ import type { Profile } from "@/lib/types";
+ 
++export class UnauthorizedError extends Error {
++  constructor() {
++    super("unauthorized");
++  }
++}
++
+ async function readJson<T>(res: Response): Promise<T | null> {
+   return (await res.json().catch(() => null)) as T | null;
+ }
+ 
++function throwIfUnauthorized(res: Response): void {
++  if (res.status === 401) throw new UnauthorizedError();
++}
++
+ export async function pullStore(store: DemoStore): Promise<string | null> {
+   const res = await fetch("/api/store/pull", { method: "POST" });
++  throwIfUnauthorized(res);
+   const body = await readJson<{
+     ok?: boolean;
+     reason?: string;
+     data?: PullPayload;
+   }>(res);
+-  if (res.status === 401) return "unauthorized";
+   if (!res.ok || !body?.ok || !body.data) {
+     return body?.reason ?? `pull ${res.status}`;
+   }
+   store.ingest(body.data);
+   return null;
+@@ -31,12 +39,12 @@ export async function persistMutation(
+   const res = await fetch("/api/store/mutate", {
+     method: "POST",
+     headers: { "content-type": "application/json" },
+     body: JSON.stringify({ name, args, result }),
+   });
++  throwIfUnauthorized(res);
+   const body = await readJson<{ ok?: boolean; reason?: string }>(res);
+-  if (res.status === 401) return "unauthorized";
+   if (!res.ok || !body?.ok) return body?.reason ?? `mutate ${res.status}`;
+   return null;
+ }
+ 
+ async function ensureDemoUsers(): Promise<string | null> {
+@@ -82,111 +90,23 @@ export async function loginRemote(
+ 
+ export async function bootstrapAuth(
+   loginId: string,
+   password: string,
+ ): Promise<{ ok: true; profile: Profile } | { ok: false; reason: string }> {
+-  const bootErr = await ensureDemoUsers();
+   const first = await loginRemote(loginId, password);
+   if (first.ok) return first;
+-  if (!DEMO_USERS[loginId]) return first;
++  const bootErr = await ensureDemoUsers();
++  const second = await loginRemote(loginId, password);
++  if (second.ok) return second;
+   if (bootErr) {
+-    return { ok: false, reason: `${first.reason} — ${bootErr}` };
++    return { ok: false, reason: `${second.reason} — ${bootErr}` };
+   }
+-  return first;
++  return second;
+ }
+ 
+-export async function seedIfEmpty(
+-  store: DemoStore,
+-  resume?: { loginId: string; password: string },
+-): Promise<string | null> {
+-  if (store.students.length > 0) return null;
+-
+-  const directorLogin = await loginRemote("director", "director");
+-  if (!directorLogin.ok) return `director login for seed failed: ${directorLogin.reason}`;
+-
+-  const pullErr = await pullStore(store);
+-  if (pullErr) return pullErr;
+-  if (store.students.length > 0) {
+-    if (resume) await loginRemote(resume.loginId, resume.password);
+-    return null;
+-  }
+-
+-  let yuna = store.teachers().find((t) => t.name === "유나");
+-  let minsu = store.teachers().find((t) => t.name === "민수");
+-  if (!yuna || !minsu) {
+-    const bootErr = await ensureDemoUsers();
+-    if (bootErr) return bootErr;
+-    const again = await pullStore(store);
+-    if (again) return again;
+-    yuna = store.teachers().find((t) => t.name === "유나");
+-    minsu = store.teachers().find((t) => t.name === "민수");
+-  }
+-  const director = store.profiles.find((p) => p.role === "director");
+-  if (!yuna || !minsu || !director) {
+-    return "profiles missing — bootstrap demo users first";
+-  }
+-
+-  const today = todayIso();
+-  const weekday = isoWeekday(today);
+-  const roster = [
+-    { name: "정인", phone: "010-1010-2020", teacherId: yuna.id, months: 3 as const, startTime: "10:00", room: "홀", extraDone: 10, payMethod: "card" as const, memo: "신규 등록" },
+-    { name: "김서연", phone: "010-1111-2222", teacherId: yuna.id, months: 2 as const, startTime: "14:00", room: "레슨실1", extraDone: 3, payMethod: "cash" as const, memo: "기존 수강생" },
+-    { name: "이도윤", phone: "010-2222-3333", teacherId: yuna.id, months: 6 as const, startTime: "15:00", room: "레슨실1", extraDone: 8, payMethod: "card" as const, memo: "신규 등록" },
+-    { name: "박하은", phone: "010-3333-4444", teacherId: yuna.id, months: 1 as const, startTime: "16:00", room: "레슨실2", extraDone: 1, payMethod: "cash" as const, memo: "체험 후 등록" },
+-    { name: "최민준", phone: "010-4444-5555", teacherId: minsu.id, months: 12 as const, startTime: "11:00", room: "홀", extraDone: 4, payMethod: "card" as const, memo: "신규 등록" },
+-  ];
+-
+-  for (const row of roster) {
+-    const student = store.addStudent({
+-      name: row.name,
+-      phone: row.phone,
+-      teacherId: row.teacherId,
+-    });
+-    const errStudent = await persistMutation("addStudent", [], student);
+-    if (errStudent) return errStudent;
+-
+-    const startOn = addCalendarMonths(today, -row.months);
+-    const created = store.createPass({
+-      studentId: student.id,
+-      actorId: director.id,
+-      months: row.months,
+-      paidOn: today,
+-      startOn,
+-      paidAmount: row.months * 120000,
+-      memo: row.memo,
+-      payMethod: row.payMethod,
+-      totalLessons: defaultTotalLessons(row.months),
+-    });
+-    if (!created.ok) return created.reason;
+-    const errPass = await persistMutation("createPass", [], created);
+-    if (errPass) return errPass;
+-
+-    for (let i = 0; i < row.extraDone; i++) {
+-      const lesson = store.completeLesson(created.pass.id, director.id, {
+-        teacherId: row.teacherId,
+-      });
+-      if (!lesson.ok) return lesson.reason;
+-      const errLesson = await persistMutation(
+-        "completeLesson",
+-        [created.pass.id, director.id, { teacherId: row.teacherId }],
+-        lesson,
+-      );
+-      if (errLesson) return errLesson;
+-    }
+-
+-    const schedule = store.addSchedule({
+-      studentId: student.id,
+-      weekday,
+-      startTime: row.startTime,
+-      room: row.room,
+-      teacherId: row.teacherId,
+-    });
+-    const errSch = await persistMutation("addSchedule", [], schedule);
+-    if (errSch) return errSch;
+-  }
+-
+-  if (resume) {
+-    const back = await loginRemote(resume.loginId, resume.password);
+-    if (!back.ok) return back.reason;
+-  }
++export async function seedIfEmpty(): Promise<string | null> {
++  const res = await fetch("/api/store/seed", { method: "POST" });
++  throwIfUnauthorized(res);
++  const body = await readJson<{ ok?: boolean; reason?: string }>(res);
++  if (!res.ok || !body?.ok) return body?.reason ?? `seed ${res.status}`;
+   return null;
+ }
+diff --git a/apps/web/lib/store/demo-store.test.ts b/apps/web/lib/store/demo-store.test.ts
+index c70a30a..6d55b7d 100644
+--- a/apps/web/lib/store/demo-store.test.ts
++++ b/apps/web/lib/store/demo-store.test.ts
+@@ -116,10 +116,27 @@ describe("DemoStore", () => {
+     if (!pass.ok) throw new Error("pass");
+     const result = store.completeLesson(pass.pass.id, other.id);
+     expect(result).toEqual({ ok: false, reason: "forbidden" });
+   });
+ 
++  test("substitute teacher completes a lesson assigned on the schedule", () => {
++    const { store, yuna, other, student, pass } = setup();
++    if (!pass.ok) throw new Error("pass");
++    store.addSchedule({
++      studentId: student.id,
++      teacherId: other.id,
++      weekday: 4,
++      startTime: "14:00",
++      room: "레슨실2",
++    });
++    const result = store.completeLesson(pass.pass.id, other.id);
++    expect(result.ok).toBe(true);
++    if (!result.ok) throw new Error("lesson");
++    expect(result.lesson.teacherId).toBe(other.id);
++    expect(store.profile(student.teacherId)?.id).toBe(yuna.id);
++  });
++
+   test("teacher studentsFor only own", () => {
+     const { store, yuna, other, director, student } = setup();
+     store.addStudent({
+       name: "박민준",
+       phone: "010-0000-0000",
+@@ -222,17 +239,17 @@ describe("DemoStore", () => {
+       paidAmount: 120000,
+     });
+     expect(created.ok).toBe(false);
+   });
+ 
+-  test("director assignTeacher moves student and active pass", () => {
++  test("director changes the primary teacher without rewriting an existing pass", () => {
+     const { store, director, yuna, other, student, pass } = setup();
+     if (!pass.ok) throw new Error("pass");
+     const moved = store.assignTeacher(student.id, other.id, director.id);
+     expect(moved.ok).toBe(true);
+     expect(store.students.find((s) => s.id === student.id)?.teacherId).toBe(other.id);
+-    expect(store.passes.find((p) => p.id === pass.pass.id)?.teacherId).toBe(other.id);
++    expect(store.passes.find((p) => p.id === pass.pass.id)?.teacherId).toBe(yuna.id);
+     expect(store.studentsFor(yuna.id).some((s) => s.id === student.id)).toBe(false);
+     expect(store.studentsFor(other.id).some((s) => s.id === student.id)).toBe(true);
+   });
+ 
+   test("teacher cannot assignTeacher", () => {
+@@ -266,10 +283,42 @@ describe("DemoStore", () => {
+     expect(updated.ok).toBe(true);
+     expect(store.schedules.find((s) => s.id === sch.id)?.startTime).toBe("11:30");
+     expect(store.schedules.find((s) => s.id === sch.id)?.room).toBe("홀");
+   });
+ 
++  test("only director changes a scheduled lesson teacher", () => {
++    const { store, director, yuna, other, student } = setup();
++    const schedule = store.schedules.find((row) => row.studentId === student.id)!;
++    expect(store.updateSchedule(schedule.id, yuna.id, { teacherId: other.id }).ok).toBe(false);
++    expect(store.updateSchedule(schedule.id, director.id, { teacherId: other.id }).ok).toBe(true);
++    expect(schedule.teacherId).toBe(other.id);
++    expect(student.teacherId).toBe(yuna.id);
++  });
++
++  test("detects teacher and room conflicts at the same weekday and time", () => {
++    const { store, yuna, other, student } = setup();
++    const existing = store.schedules.find((row) => row.studentId === student.id)!;
++    const otherStudent = store.addStudent({
++      name: "중복 학생",
++      phone: "010-0000-0000",
++      teacherId: other.id,
++    });
++    const conflicts = store.scheduleConflicts({
++      weekday: existing.weekday,
++      startTime: existing.startTime,
++      room: existing.room,
++      teacherId: yuna.id,
++    });
++    expect(conflicts).toHaveLength(1);
++    expect(conflicts[0]).toMatchObject({
++      studentName: student.name,
++      teacherConflict: true,
++      roomConflict: true,
++    });
++    expect(store.students).toContain(otherStudent);
++  });
++
+   test("director updates academy settings", () => {
+     const { store, director, yuna } = setup();
+     const forbidden = store.updateAcademySettings(
+       { rooms: ["A"], fees: store.settings.fees, openWeekdays: [1, 3] },
+       yuna.id,
+@@ -287,10 +336,18 @@ describe("DemoStore", () => {
+     expect(store.settings.rooms).toEqual(["홀A", "홀B"]);
+     expect(store.feeForMonths(1)).toBe(150000);
+     expect(store.settings.openWeekdays).toEqual([2, 4]);
+   });
+ 
++  test("user updates their profile name", () => {
++    const { store, yuna } = setup();
++    const updated = store.updateProfileName(yuna.id, "  김유나  ");
++    expect(updated.ok).toBe(true);
++    expect(store.profile(yuna.id)?.name).toBe("김유나");
++    expect(store.updateProfileName(yuna.id, "  ").ok).toBe(false);
++  });
++
+   test("addStudent stores photo and guardian phone", () => {
+     const { store, yuna } = setup();
+     const student = store.addStudent({
+       name: "사진학생",
+       phone: "010-1111-1111",
+diff --git a/apps/web/lib/store/demo-store.ts b/apps/web/lib/store/demo-store.ts
+index 93051f3..c3a6ed3 100644
+--- a/apps/web/lib/store/demo-store.ts
++++ b/apps/web/lib/store/demo-store.ts
+@@ -76,10 +76,23 @@ export class DemoStore {
+ 
+   feeForMonths(months: PassMonths): number {
+     return feeForMonths(this.settings, months);
+   }
+ 
++  updateProfileName(
++    profileId: string,
++    name: string,
++  ): { ok: true; profile: Profile } | { ok: false; reason: "not_found" | "invalid" } {
++    const profile = this.profiles.find((p) => p.id === profileId);
++    const trimmed = name.trim();
++    if (!profile) return { ok: false, reason: "not_found" };
++    if (!trimmed) return { ok: false, reason: "invalid" };
++    profile.name = trimmed;
++    const { password: _pw, ...publicProfile } = profile;
++    return { ok: true, profile: publicProfile };
++  }
++
+   updateAcademySettings(
+     next: AcademySettings,
+     actorId: string,
+   ):
+     | { ok: true; settings: AcademySettings }
+@@ -172,18 +185,10 @@ export class DemoStore {
+     const teacher = this.profiles.find(
+       (p) => p.id === teacherId && p.role === "teacher",
+     );
+     if (!teacher) return { ok: false, reason: "no_teacher" };
+     student.teacherId = teacherId;
+-    for (const pass of this.passes) {
+-      if (
+-        pass.studentId === studentId &&
+-        (pass.status === "active" || pass.status === "held")
+-      ) {
+-        pass.teacherId = teacherId;
+-      }
+-    }
+     return { ok: true, student };
+   }
+ 
+   removeSchedule(
+     scheduleId: string,
+@@ -200,37 +205,75 @@ export class DemoStore {
+     return { ok: true };
+   }
+ 
+   addSchedule(input: {
+     studentId: string;
++    teacherId?: string;
+     weekday: number;
+     startTime: string;
+     room: string;
+   }): Schedule {
+     const schedule: Schedule = {
+       id: id("sch"),
+       active: true,
+       ...input,
++      teacherId:
++        input.teacherId ??
++        this.students.find((student) => student.id === input.studentId)?.teacherId ??
++        "",
+     };
+     this.schedules.push(schedule);
+     return schedule;
+   }
+ 
++  scheduleConflicts(
++    candidate: Pick<Schedule, "weekday" | "startTime" | "room" | "teacherId">,
++    excludeScheduleId?: string,
++  ) {
++    return this.schedules
++      .filter(
++        (schedule) =>
++          schedule.active &&
++          schedule.id !== excludeScheduleId &&
++          schedule.weekday === candidate.weekday &&
++          schedule.startTime === candidate.startTime &&
++          (schedule.teacherId === candidate.teacherId || schedule.room === candidate.room),
++      )
++      .map((schedule) => ({
++        schedule,
++        studentName:
++          this.students.find((student) => student.id === schedule.studentId)?.name ?? "학생",
++        teacherConflict: schedule.teacherId === candidate.teacherId,
++        roomConflict: schedule.room === candidate.room,
++      }));
++  }
++
+   updateSchedule(
+     scheduleId: string,
+     actorId: string,
+-    patch: { startTime?: string; room?: string },
++    patch: { startTime?: string; room?: string; teacherId?: string },
+   ): { ok: true; schedule: Schedule } | { ok: false; reason: string } {
+     const schedule = this.schedules.find((s) => s.id === scheduleId);
+     if (!schedule) return { ok: false, reason: "no_schedule" };
+     const student = this.students.find((s) => s.id === schedule.studentId);
+     if (!student) return { ok: false, reason: "no_student" };
+     if (this.canActOnStudent(actorId, student) !== "ok") {
+       return { ok: false, reason: "forbidden" };
+     }
+     if (patch.startTime !== undefined) schedule.startTime = patch.startTime;
+     if (patch.room !== undefined) schedule.room = patch.room.trim() || schedule.room;
++    if (patch.teacherId !== undefined) {
++      const actor = this.profiles.find((profile) => profile.id === actorId);
++      if (actor?.role !== "director") {
++        return { ok: false, reason: "forbidden" };
++      }
++      const teacher = this.profiles.find(
++        (profile) => profile.id === patch.teacherId && profile.role === "teacher",
++      );
++      if (!teacher) return { ok: false, reason: "no_teacher" };
++      schedule.teacherId = teacher.id;
++    }
+     return { ok: true, schedule };
+   }
+ 
+   createPass(input: {
+     studentId: string;
+@@ -297,19 +340,37 @@ export class DemoStore {
+   }
+ 
+   completeLesson(
+     passId: string,
+     actorId: string,
+-    input?: { content?: string; note?: string },
++    input?: { content?: string; note?: string; teacherId?: string },
+   ):
+     | { ok: true; lesson: Lesson }
+     | { ok: false; reason: string } {
+     const pass = this.passes.find((p) => p.id === passId);
+     if (!pass) return { ok: false, reason: "no_pass" };
+     const student = this.students.find((s) => s.id === pass.studentId);
+     if (!student) return { ok: false, reason: "no_student" };
+-    if (this.canActOnStudent(actorId, student) !== "ok") {
++    const actor = this.profiles.find((profile) => profile.id === actorId);
++    const lessonTeacherId =
++      actor?.role === "teacher" ? actor.id : input?.teacherId ?? student.teacherId;
++    const lessonTeacher = this.profiles.find(
++      (profile) => profile.id === lessonTeacherId && profile.role === "teacher",
++    );
++    const assignedToLesson = this.schedules.some(
++      (schedule) =>
++        schedule.studentId === student.id &&
++        schedule.teacherId === actorId &&
++        schedule.active,
++    );
++    if (
++      !actor ||
++      !lessonTeacher ||
++      (actor.role !== "director" &&
++        (actor.id !== lessonTeacherId ||
++          (student.teacherId !== actor.id && !assignedToLesson)))
++    ) {
+       return { ok: false, reason: "forbidden" };
+     }
+     const reason = canCompleteLesson({
+       remaining: this.remaining(passId),
+       endOn: pass.endOn,
+@@ -319,11 +380,11 @@ export class DemoStore {
+     if (reason !== "ok") return { ok: false, reason };
+     const lesson: Lesson = {
+       id: id("les"),
+       passId: pass.id,
+       studentId: student.id,
+-      teacherId: student.teacherId,
++      teacherId: lessonTeacherId,
+       taughtAt: `${this.today}T10:00:00`,
+       kind: "regular",
+       status: "done",
+       content: input?.content?.trim() ?? "",
+       note: input?.note?.trim() ?? "",
+@@ -398,14 +459,16 @@ export class DemoStore {
+     return this.students.filter((s) => s.teacherId === actorId);
+   }
+ 
+   todayLessons(actorId: string) {
+     const weekday = isoWeekday(this.today);
+-    const visible = new Set(this.studentsFor(actorId).map((s) => s.id));
++    const actor = this.profiles.find((profile) => profile.id === actorId);
+     return this.schedules
+       .filter(
+-        (s) => visible.has(s.studentId) && isScheduledToday(s, weekday),
++        (s) =>
++          (actor?.role === "director" || s.teacherId === actorId) &&
++          isScheduledToday(s, weekday),
+       )
+       .sort((a, b) => a.startTime.localeCompare(b.startTime))
+       .map((s) => {
+         const student = this.students.find((st) => st.id === s.studentId)!;
+         const pass = this.activePass(student.id);
+@@ -414,10 +477,12 @@ export class DemoStore {
+           studentId: student.id,
+           studentName: student.name,
+           photoUrl: student.photoUrl,
+           startTime: s.startTime,
+           room: s.room,
++          teacherId: s.teacherId,
++          teacherName: this.profile(s.teacherId)?.name ?? "-",
+           passId: pass?.id,
+           remaining: pass ? this.remaining(pass.id) : 0,
+         };
+       });
+   }
+diff --git a/apps/web/lib/types.ts b/apps/web/lib/types.ts
+index 5da99e0..e556220 100644
+--- a/apps/web/lib/types.ts
++++ b/apps/web/lib/types.ts
+@@ -59,10 +59,11 @@ export type Hold = {
+ };
+ 
+ export type Schedule = {
+   id: string;
+   studentId: string;
++  teacherId: string;
+   weekday: number;
+   startTime: string;
+   room: string;
+   active: boolean;
+ };
+diff --git a/compose.yaml b/compose.yaml
+index adf9f0e..5c45b48 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -21,11 +21,11 @@ services:
+       dockerfile: apps/web/Dockerfile
+       args:
+         NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
+     environment:
+       NEXT_PUBLIC_USE_DB: ${NEXT_PUBLIC_USE_DB:-1}
+-      DATABASE_URL: ${DATABASE_URL}
++      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
+       SESSION_SECRET: ${SESSION_SECRET}
+     ports:
+       - "${PORT:-3000}:3000"
+     depends_on:
+       db:
+diff --git a/db/migrations/20260908100000_init.sql b/db/migrations/20260908100000_init.sql
+index 258d978..b95a101 100644
+--- a/db/migrations/20260908100000_init.sql
++++ b/db/migrations/20260908100000_init.sql
+@@ -161,11 +161,11 @@ declare
+   v_student public.students;
+   v_teacher_id uuid;
+   v_remaining int;
+   v_lesson public.lessons;
+ begin
+-  select * into v_pass from public.passes where id = p_pass_id;
++  select * into v_pass from public.passes where id = p_pass_id for update;
+   if not found then raise exception 'no_pass'; end if;
+   select * into v_student from public.students where id = v_pass.student_id;
+ 
+   if public.is_director(p_actor_id) then
+     v_teacher_id := coalesce(p_teacher_id, v_student.teacher_id);
+diff --git a/db/migrations/20260908110000_complete_lesson_lock.sql b/db/migrations/20260908110000_complete_lesson_lock.sql
+new file mode 100644
+index 0000000..f6b3869
+--- /dev/null
++++ b/db/migrations/20260908110000_complete_lesson_lock.sql
+@@ -0,0 +1,50 @@
++-- Serialize complete_lesson remaining check.
++
++create or replace function public.complete_lesson(
++  p_actor_id uuid,
++  p_pass_id uuid,
++  p_content text default '',
++  p_note text default '',
++  p_teacher_id uuid default null
++)
++returns public.lessons
++language plpgsql
++as $$
++declare
++  v_pass public.passes;
++  v_student public.students;
++  v_teacher_id uuid;
++  v_remaining int;
++  v_lesson public.lessons;
++begin
++  select * into v_pass from public.passes where id = p_pass_id for update;
++  if not found then raise exception 'no_pass'; end if;
++  select * into v_student from public.students where id = v_pass.student_id;
++
++  if public.is_director(p_actor_id) then
++    v_teacher_id := coalesce(p_teacher_id, v_student.teacher_id);
++  else
++    v_teacher_id := p_actor_id;
++    if not public.can_access_student(p_actor_id, v_student.id) then
++      raise exception 'forbidden';
++    end if;
++  end if;
++
++  if not exists (
++    select 1 from public.profiles p where p.id = v_teacher_id and p.role = 'teacher'
++  ) then raise exception 'no_teacher'; end if;
++  if v_pass.status = 'held' then raise exception 'held'; end if;
++  if v_pass.status = 'cancelled' then raise exception 'cancelled'; end if;
++  if current_date > v_pass.end_on then raise exception 'expired'; end if;
++  v_remaining := public.remaining_lessons(p_pass_id);
++  if v_remaining <= 0 then raise exception 'no_remaining'; end if;
++
++  insert into public.lessons (
++    pass_id, student_id, teacher_id, kind, status, content, note
++  ) values (
++    v_pass.id, v_student.id, v_teacher_id, 'regular', 'done',
++    coalesce(p_content, ''), coalesce(p_note, '')
++  ) returning * into v_lesson;
++  return v_lesson;
++end;
++$$;
+diff --git a/scripts/db-migrate.sh b/scripts/db-migrate.sh
+index 7303bbf..54b26aa 100755
+--- a/scripts/db-migrate.sh
++++ b/scripts/db-migrate.sh
+@@ -1,29 +1,65 @@
+ #!/usr/bin/env bash
+-# Apply db/migrations via node+pg (psql optional).
++# Apply pending db/migrations/*.sql via node+pg (tracks schema_migrations).
+ set -euo pipefail
+ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ if [[ -f "$ROOT/.env" ]]; then
+   set -a
+   # shellcheck disable=SC1091
+   source "$ROOT/.env"
+   set +a
+ fi
+ : "${DATABASE_URL:?DATABASE_URL required}"
++if [[ ! -d "$ROOT/apps/web/node_modules/pg" ]]; then
++  echo "install apps/web deps first: cd apps/web && npm i" >&2
++  exit 1
++fi
+ cd "$ROOT/apps/web"
+ node --input-type=module <<'EOF'
+ import fs from "node:fs";
+ import path from "node:path";
+ import pg from "pg";
+ 
+ const root = path.resolve("../..");
+-const file = path.join(root, "db/migrations/20260908100000_init.sql");
+-const sql = fs.readFileSync(file, "utf8");
++const dir = path.join(root, "db/migrations");
++const files = fs
++  .readdirSync(dir)
++  .filter((f) => f.endsWith(".sql"))
++  .sort();
+ const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+ await client.connect();
+ try {
+-  await client.query(sql);
++  await client.query(`
++    create table if not exists public.schema_migrations (
++      id text primary key,
++      applied_at timestamptz not null default now()
++    )
++  `);
++  for (const file of files) {
++    const { rows } = await client.query(
++      "select 1 from schema_migrations where id = $1",
++      [file],
++    );
++    if (rows.length) {
++      console.log("skip", file);
++      continue;
++    }
++    const sql = fs.readFileSync(path.join(dir, file), "utf8");
++    await client.query("begin");
++    try {
++      await client.query(sql);
++      await client.query(
++        "insert into schema_migrations (id) values ($1)",
++        [file],
++      );
++      await client.query("commit");
++      console.log("applied", file);
++    } catch (e) {
++      await client.query("rollback");
++      throw e;
++    }
++  }
+   console.log("migrate ok");
+ } finally {
+   await client.end();
+ }
+ EOF

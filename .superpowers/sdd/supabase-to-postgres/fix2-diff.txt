@@ -1,0 +1,283 @@
+diff --git a/README.md b/README.md
+index 9e6d1d0..3e9200f 100644
+--- a/README.md
++++ b/README.md
+@@ -30,12 +30,12 @@ npm run dev            # http://localhost:3000
+ 
+ ## Docker Compose
+ 
++`docker compose up --build` runs `db` → `migrate` → `web`.
++
+ ```bash
+ docker compose up --build
+ ```
+ 
+-`db`(Postgres 16) + `web`. 포트: `PORT=8080 docker compose up --build`.
+-
+ ```bash
+ docker compose down
+ ```
+diff --git a/apps/web/app/api/bootstrap/route.ts b/apps/web/app/api/bootstrap/route.ts
+index 1e48029..77c36bb 100644
+--- a/apps/web/app/api/bootstrap/route.ts
++++ b/apps/web/app/api/bootstrap/route.ts
+@@ -4,25 +4,33 @@ import { hashPassword } from "@/lib/db/password";
+ import { getPool } from "@/lib/db/pool";
+ 
+ export async function POST() {
++  const pool = getPool();
++  const client = await pool.connect();
+   try {
+-    const pool = getPool();
+-    const { rows } = await pool.query<{ n: number }>(
++    await client.query("begin");
++    await client.query("select pg_advisory_xact_lock(42001)");
++    const { rows } = await client.query<{ n: number }>(
+       "select count(*)::int as n from profiles",
+     );
+     if ((rows[0]?.n ?? 0) > 0) {
++      await client.query("commit");
+       return NextResponse.json({ ok: true, skipped: true });
+     }
+     for (const [loginId, spec] of Object.entries(DEMO_USERS)) {
+       const passwordHash = await hashPassword(spec.password);
+-      await pool.query(
++      await client.query(
+         `insert into profiles (login_id, password_hash, role, name)
+          values ($1, $2, $3, $4)`,
+         [loginId, passwordHash, spec.role, spec.name],
+       );
+     }
++    await client.query("commit");
+     return NextResponse.json({ ok: true });
+   } catch (e) {
++    await client.query("rollback");
+     const reason = e instanceof Error ? e.message : "bootstrap failed";
+     return NextResponse.json({ ok: false, reason }, { status: 500 });
++  } finally {
++    client.release();
+   }
+ }
+diff --git a/apps/web/app/api/store/seed/route.ts b/apps/web/app/api/store/seed/route.ts
+index e37e558..d8e4488 100644
+--- a/apps/web/app/api/store/seed/route.ts
++++ b/apps/web/app/api/store/seed/route.ts
+@@ -15,44 +15,47 @@ export async function POST() {
+   try {
+     await requireSession();
+     const pool = getPool();
+-    const { rows: countRows } = await pool.query<{ n: number }>(
+-      "select count(*)::int as n from students",
+-    );
+-    if ((countRows[0]?.n ?? 0) > 0) {
+-      return NextResponse.json({ ok: true, skipped: true });
+-    }
++    const client = await pool.connect();
++    try {
++      await client.query("begin");
++      await client.query("select pg_advisory_xact_lock(42002)");
++      const { rows: countRows } = await client.query<{ n: number }>(
++        "select count(*)::int as n from students",
++      );
++      if ((countRows[0]?.n ?? 0) > 0) {
++        await client.query("commit");
++        return NextResponse.json({ ok: true, skipped: true });
++      }
+ 
+-    const { rows: profiles } = await pool.query<{
+-      id: string;
+-      name: string;
+-      role: string;
+-      login_id: string;
+-    }>("select id, name, role, login_id from profiles");
++      const { rows: profiles } = await client.query<{
++        id: string;
++        name: string;
++        role: string;
++        login_id: string;
++      }>("select id, name, role, login_id from profiles");
+ 
+-    const byLogin = new Map(profiles.map((p) => [p.login_id, p]));
+-    const yuna = byLogin.get("yuna");
+-    const minsu = byLogin.get("minsu");
+-    const director = profiles.find((p) => p.role === "director");
+-    if (!yuna || !minsu || !director) {
+-      return NextResponse.json(
+-        { ok: false, reason: "profiles missing — run bootstrap first" },
+-        { status: 400 },
+-      );
+-    }
++      const byLogin = new Map(profiles.map((p) => [p.login_id, p]));
++      const yuna = byLogin.get("yuna");
++      const minsu = byLogin.get("minsu");
++      const director = profiles.find((p) => p.role === "director");
++      if (!yuna || !minsu || !director) {
++        await client.query("rollback");
++        return NextResponse.json(
++          { ok: false, reason: "profiles missing — run bootstrap first" },
++          { status: 400 },
++        );
++      }
+ 
+-    const today = todayIso();
+-    const weekday = isoWeekday(today);
+-    const roster = [
+-      { name: "정인", phone: "010-1010-2020", teacherId: yuna.id, months: 3 as const, startTime: "10:00", room: "홀", extraDone: 10, payMethod: "card", memo: "신규 등록" },
+-      { name: "김서연", phone: "010-1111-2222", teacherId: yuna.id, months: 2 as const, startTime: "14:00", room: "레슨실1", extraDone: 3, payMethod: "cash", memo: "기존 수강생" },
+-      { name: "이도윤", phone: "010-2222-3333", teacherId: yuna.id, months: 6 as const, startTime: "15:00", room: "레슨실1", extraDone: 8, payMethod: "card", memo: "신규 등록" },
+-      { name: "박하은", phone: "010-3333-4444", teacherId: yuna.id, months: 1 as const, startTime: "16:00", room: "레슨실2", extraDone: 1, payMethod: "cash", memo: "체험 후 등록" },
+-      { name: "최민준", phone: "010-4444-5555", teacherId: minsu.id, months: 12 as const, startTime: "11:00", room: "홀", extraDone: 4, payMethod: "card", memo: "신규 등록" },
+-    ];
++      const today = todayIso();
++      const weekday = isoWeekday(today);
++      const roster = [
++        { name: "정인", phone: "010-1010-2020", teacherId: yuna.id, months: 3 as const, startTime: "10:00", room: "홀", extraDone: 10, payMethod: "card", memo: "신규 등록" },
++        { name: "김서연", phone: "010-1111-2222", teacherId: yuna.id, months: 2 as const, startTime: "14:00", room: "레슨실1", extraDone: 3, payMethod: "cash", memo: "기존 수강생" },
++        { name: "이도윤", phone: "010-2222-3333", teacherId: yuna.id, months: 6 as const, startTime: "15:00", room: "레슨실1", extraDone: 8, payMethod: "card", memo: "신규 등록" },
++        { name: "박하은", phone: "010-3333-4444", teacherId: yuna.id, months: 1 as const, startTime: "16:00", room: "레슨실2", extraDone: 1, payMethod: "cash", memo: "체험 후 등록" },
++        { name: "최민준", phone: "010-4444-5555", teacherId: minsu.id, months: 12 as const, startTime: "11:00", room: "홀", extraDone: 4, payMethod: "card", memo: "신규 등록" },
++      ];
+ 
+-    const client = await pool.connect();
+-    try {
+-      await client.query("begin");
+       for (const row of roster) {
+         const studentRes = await client.query<{ id: string }>(
+           `insert into students (name, phone, teacher_id)
+@@ -91,14 +94,13 @@ export async function POST() {
+         );
+       }
+       await client.query("commit");
++      return NextResponse.json({ ok: true });
+     } catch (e) {
+       await client.query("rollback");
+       throw e;
+     } finally {
+       client.release();
+     }
+-
+-    return NextResponse.json({ ok: true });
+   } catch (e) {
+     if (e instanceof AuthError) {
+       return NextResponse.json(
+diff --git a/apps/web/lib/db/persist.ts b/apps/web/lib/db/persist.ts
+index 5939049..472dcbe 100644
+--- a/apps/web/lib/db/persist.ts
++++ b/apps/web/lib/db/persist.ts
+@@ -73,30 +73,20 @@ export async function persistMutation(
+       if (!p) return "no pass result";
+       const denied = await assertStudentAccess(actor, p.studentId);
+       if (denied) return denied;
+-      const { rows } = await pool.query<{ id: string; teacher_id: string }>(
+-        `select id, teacher_id from students where id = $1`,
+-        [p.studentId],
+-      );
+-      const student = rows[0];
+-      if (!student) return "no_student";
+       await pool.query(
+-        `insert into passes (
+-          id, student_id, teacher_id, months, total_lessons, paid_on, start_on, end_on,
+-          paid_amount, pay_method, memo, status
+-        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
++        `select * from create_pass(
++           $1::uuid, $2::uuid, $3::int, $4::date, $5::int, $6, $7, $8::date, $9::int
++         )`,
+         [
+-          p.id,
++          actor.userId,
+           p.studentId,
+-          student.teacher_id,
+           p.months,
+-          p.totalLessons,
+           p.paidOn,
+-          p.startOn,
+-          p.endOn,
+           p.paidAmount,
+-          p.payMethod,
+           p.memo,
+-          p.status,
++          p.payMethod,
++          p.startOn,
++          p.totalLessons,
+         ],
+       );
+       return null;
+@@ -162,27 +152,37 @@ export async function persistMutation(
+       return null;
+     }
+     if (name === "removeSchedule") {
+-      const { rows } = await pool.query<{ student_id: string }>(
+-        `select student_id from schedules where id = $1`,
+-        [args[0]],
+-      );
++      const { rows } = await pool.query<{
++        student_id: string;
++        teacher_id: string;
++      }>(`select student_id, teacher_id from schedules where id = $1`, [
++        args[0],
++      ]);
+       const schedule = rows[0];
+       if (!schedule) return "no_schedule";
+       const denied = await assertStudentAccess(actor, schedule.student_id);
+       if (denied) return denied;
++      if (actor.role !== "director" && schedule.teacher_id !== actor.userId) {
++        return "forbidden";
++      }
+       await pool.query(`delete from schedules where id = $1`, [args[0]]);
+       return null;
+     }
+     if (name === "updateSchedule") {
+       const resultOk = result as { ok: true; schedule: Schedule };
+-      const { rows } = await pool.query<{ student_id: string; teacher_id: string }>(
+-        `select student_id, teacher_id from schedules where id = $1`,
+-        [args[0]],
+-      );
++      const { rows } = await pool.query<{
++        student_id: string;
++        teacher_id: string;
++      }>(`select student_id, teacher_id from schedules where id = $1`, [
++        args[0],
++      ]);
+       const schedule = rows[0];
+       if (!schedule) return "no_schedule";
+       const denied = await assertStudentAccess(actor, schedule.student_id);
+       if (denied) return denied;
++      if (actor.role !== "director" && schedule.teacher_id !== actor.userId) {
++        return "forbidden";
++      }
+       let teacherId = schedule.teacher_id;
+       if (resultOk.schedule.teacherId !== schedule.teacher_id) {
+         if (actor.role !== "director") return "forbidden";
+diff --git a/compose.yaml b/compose.yaml
+index 5c45b48..136a72e 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -15,6 +15,19 @@ services:
+       timeout: 5s
+       retries: 10
+ 
++  migrate:
++    image: node:22-alpine
++    working_dir: /app/apps/web
++    volumes:
++      - ./:/app
++    environment:
++      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pianist}
++    command: ["sh", "-c", "npm i --omit=dev && cd /app && bash scripts/db-migrate.sh"]
++    depends_on:
++      db:
++        condition: service_healthy
++    restart: "no"
++
+   web:
+     build:
+       context: .
+@@ -30,6 +43,8 @@ services:
+     depends_on:
+       db:
+         condition: service_healthy
++      migrate:
++        condition: service_completed_successfully
+     restart: unless-stopped
+     develop:
+       watch:
