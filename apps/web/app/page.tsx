@@ -1,99 +1,125 @@
+import Image from "next/image";
 import Link from "next/link";
 import { PublicShell } from "@/components/public-shell";
-import { Music2, Piano, Users } from "lucide-react";
 
 export default function AboutPage() {
   return (
     <PublicShell>
-      <section className="relative overflow-hidden border-b border-zinc-200">
-        <div
-          className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_#ddd6fe_0%,_transparent_55%),linear-gradient(165deg,_#fafafa_0%,_#f5f3ff_45%,_#ede9fe_100%)]"
-          aria-hidden
+      <section className="relative isolate min-h-[min(92dvh,880px)] overflow-hidden">
+        <Image
+          src="/images/hero-piano.jpg"
+          alt="그랜드 피아노가 놓인 학원 레슨실"
+          fill
+          priority
+          sizes="100vw"
+          className="object-cover object-[68%_center] animate-[hero-in_1.1s_ease-out]"
         />
         <div
-          className="pointer-events-none absolute inset-y-0 right-0 w-1/2 opacity-[0.12]"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(90deg, transparent 0 18px, #4c1d95 18px 19px)",
-          }}
+          className="absolute inset-0 bg-gradient-to-r from-zinc-950/78 via-zinc-950/45 to-zinc-950/15"
           aria-hidden
         />
-        <div className="relative mx-auto max-w-5xl px-4 py-16 sm:px-6 sm:py-24">
-          <p className="animate-[fade-up_0.7s_ease-out] text-sm font-semibold tracking-wide text-violet-700">
+        <div className="relative mx-auto flex min-h-[min(92dvh,880px)] max-w-5xl flex-col justify-end px-4 pb-16 pt-28 sm:px-6 sm:pb-24 sm:pt-32">
+          <p className="font-[family-name:var(--font-display)] animate-[fade-up_0.75s_ease-out] text-sm font-medium tracking-[0.18em] text-violet-200 sm:text-base">
             Pianist Are Here
           </p>
-          <h1 className="mt-3 max-w-xl animate-[fade-up_0.7s_ease-out_0.08s_both] text-3xl font-bold leading-tight tracking-tight text-zinc-900 sm:text-5xl">
+          <ul className="mt-4 flex flex-wrap gap-2 animate-[fade-up_0.75s_ease-out_0.06s_both]">
+            {["1:1 레슨", "입시 준비", "취미 과정", "무료 상담"].map((tag) => (
+              <li
+                key={tag}
+                className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-xs font-medium tracking-wide text-zinc-100 backdrop-blur-sm sm:text-sm"
+              >
+                {tag}
+              </li>
+            ))}
+          </ul>
+          <h1 className="mt-5 max-w-xl animate-[fade-up_0.75s_ease-out_0.12s_both] font-[family-name:var(--font-display)] text-4xl font-semibold leading-[1.15] tracking-tight text-white sm:text-6xl">
             소리로 자라는
             <br />
             피아노 학원
           </h1>
-          <p className="mt-4 max-w-md animate-[fade-up_0.7s_ease-out_0.16s_both] text-base leading-7 text-zinc-600 sm:text-lg">
+          <p className="mt-5 max-w-md animate-[fade-up_0.75s_ease-out_0.2s_both] text-base leading-7 text-zinc-200 sm:text-lg">
             기초부터 입시·취미까지. 한 명 한 명 맞춤 레슨으로 꾸준히 쌓습니다.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3 animate-[fade-up_0.7s_ease-out_0.24s_both]">
+          <div className="mt-9 flex flex-wrap gap-3 animate-[fade-up_0.75s_ease-out_0.28s_both]">
             <Link
               href="/consult"
-              className="inline-flex h-12 items-center justify-center rounded-xl bg-violet-700 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-800"
+              className="inline-flex h-12 items-center justify-center rounded-xl bg-violet-600 px-6 text-sm font-semibold text-white transition hover:bg-violet-500"
             >
               무료 상담 신청
             </Link>
             <a
-              href="#curriculum"
-              className="inline-flex h-12 items-center justify-center rounded-xl border border-zinc-300 bg-white/70 px-5 text-sm font-medium text-zinc-700 backdrop-blur transition hover:bg-white"
+              href="#story"
+              className="inline-flex h-12 items-center justify-center rounded-xl border border-white/35 bg-white/10 px-6 text-sm font-medium text-white backdrop-blur-sm transition hover:bg-white/20"
             >
-              커리큘럼 보기
+              학원 이야기
             </a>
           </div>
         </div>
       </section>
 
-      <section className="mx-auto max-w-5xl px-4 py-14 sm:px-6 sm:py-16">
-        <h2 className="text-xl font-bold sm:text-2xl">왜 선택하나요</h2>
-        <p className="mt-2 text-sm text-zinc-500 sm:text-base">
-          연습량보다 방향. 단계마다 목표를 분명히 잡습니다.
-        </p>
-        <ul className="mt-8 grid gap-6 sm:grid-cols-3">
-          {[
-            {
-              icon: Piano,
-              title: "1:1 맞춤 레슨",
-              body: "연령·목표·스케줄에 맞춰 진도와 숙제를 조정합니다.",
-            },
-            {
-              icon: Music2,
-              title: "기초부터 입시",
-              body: "초보·취미·입시 트랙을 나누어 체계적으로 지도합니다.",
-            },
-            {
-              icon: Users,
-              title: "원장·강사 케어",
-              body: "진도·출결·연습 습관을 함께 점검합니다.",
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            return (
-              <li key={item.title} className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-zinc-100">
-                <span className="inline-flex size-10 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
-                  <Icon className="size-5" />
-                </span>
-                <h3 className="mt-4 font-semibold">{item.title}</h3>
-                <p className="mt-2 text-sm leading-6 text-zinc-600">{item.body}</p>
-              </li>
-            );
-          })}
-        </ul>
+      <section id="story" className="scroll-mt-20">
+        <div className="mx-auto grid max-w-5xl items-center gap-10 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-2 lg:gap-14">
+          <div className="relative aspect-[4/3] overflow-hidden rounded-3xl">
+            <Image
+              src="/images/lesson-duo.jpg"
+              alt="피아노 앞에서 함께하는 1:1 레슨"
+              fill
+              sizes="(max-width: 1024px) 100vw, 50vw"
+              className="object-cover"
+            />
+          </div>
+          <div>
+            <p className="text-sm font-semibold tracking-wide text-violet-700">레슨 철학</p>
+            <h2 className="mt-3 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
+              연습량보다
+              <br />
+              방향이 먼저입니다
+            </h2>
+            <p className="mt-5 text-base leading-7 text-zinc-600">
+              연령·목표·스케줄에 맞춰 진도와 숙제를 조정합니다. 초보·취미·입시
+              트랙을 나누고, 원장과 담당 강사가 진도와 연습 습관을 함께
+              점검합니다.
+            </p>
+            <ul className="mt-8 space-y-4 text-sm leading-6 text-zinc-700 sm:text-base">
+              {[
+                "1:1 맞춤 레슨으로 속도·난이도 조절",
+                "기초부터 입시까지 단계별 커리큘럼",
+                "원장·강사 케어로 꾸준한 루틴 유지",
+              ].map((line) => (
+                <li key={line} className="flex gap-3 border-b border-zinc-200 pb-4 last:border-0">
+                  <span className="mt-2 size-1.5 shrink-0 rounded-full bg-violet-600" />
+                  {line}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
       </section>
 
       <section
         id="curriculum"
-        className="border-y border-zinc-200 bg-white scroll-mt-20"
+        className="relative overflow-hidden border-y border-zinc-200 bg-zinc-900 text-white"
       >
-        <div className="mx-auto max-w-5xl px-4 py-14 sm:px-6 sm:py-16">
-          <h2 className="text-xl font-bold sm:text-2xl">커리큘럼</h2>
-          <p className="mt-2 text-sm text-zinc-500 sm:text-base">
-            레벨별 목표와 수업 구성을 미리 확인하세요.
+        <div className="absolute inset-0 opacity-35">
+          <Image
+            src="/images/keys-close.jpg"
+            alt=""
+            fill
+            sizes="100vw"
+            className="object-cover object-center"
+            aria-hidden
+          />
+        </div>
+        <div className="absolute inset-0 bg-zinc-950/75" aria-hidden />
+        <div className="relative mx-auto max-w-5xl px-4 py-16 sm:px-6 sm:py-20">
+          <p className="text-sm font-semibold tracking-wide text-violet-300">커리큘럼</p>
+          <h2 className="mt-3 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight sm:text-4xl">
+            레벨에 맞는 한 걸음
+          </h2>
+          <p className="mt-3 max-w-lg text-sm leading-6 text-zinc-300 sm:text-base">
+            지금 단계에서 필요한 것만 단단히. 다음 단계는 준비가 됐을 때.
           </p>
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <div className="mt-10 grid gap-8 sm:grid-cols-3 sm:gap-10">
             {[
               {
                 level: "초급",
@@ -107,18 +133,17 @@ export default function AboutPage() {
                 level: "고급·입시",
                 items: ["레퍼토리 심화", "콩쿠르·오디션", "입시 실기 준비"],
               },
-            ].map((track) => (
-              <div
-                key={track.level}
-                className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-5"
-              >
-                <p className="text-sm font-semibold text-violet-700">{track.level}</p>
-                <ul className="mt-3 space-y-2 text-sm text-zinc-700">
+            ].map((track, i) => (
+              <div key={track.level} className="border-t border-white/20 pt-5">
+                <p className="text-xs font-medium tracking-[0.2em] text-violet-300">
+                  0{i + 1}
+                </p>
+                <h3 className="mt-2 font-[family-name:var(--font-display)] text-xl font-semibold">
+                  {track.level}
+                </h3>
+                <ul className="mt-4 space-y-2 text-sm leading-6 text-zinc-300">
                   {track.items.map((line) => (
-                    <li key={line} className="flex gap-2">
-                      <span className="mt-2 size-1.5 shrink-0 rounded-full bg-violet-500" />
-                      {line}
-                    </li>
+                    <li key={line}>{line}</li>
                   ))}
                 </ul>
               </div>
@@ -127,34 +152,41 @@ export default function AboutPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-5xl px-4 py-14 sm:px-6 sm:py-16">
-        <h2 className="text-xl font-bold sm:text-2xl">운영 안내</h2>
-        <dl className="mt-6 grid gap-4 text-sm sm:grid-cols-2">
+      <section className="mx-auto max-w-5xl px-4 py-16 sm:px-6 sm:py-20">
+        <h2 className="font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
+          운영 안내
+        </h2>
+        <dl className="mt-8 grid gap-x-10 gap-y-6 border-t border-zinc-200 pt-8 text-sm sm:grid-cols-2">
           {[
             ["수업 시간", "평일·토요일 10:00 – 21:00 (일요일·공휴일 휴무)"],
             ["수업 형태", "개인 레슨 30분 / 40분 / 50분"],
             ["위치", "서울시 ○○구 ○○로 00 (데모 주소)"],
             ["문의", "02-0000-0000 · hello@pianistarehere.demo"],
           ].map(([dt, dd]) => (
-            <div key={dt} className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-zinc-100">
+            <div key={dt}>
               <dt className="font-semibold text-zinc-900">{dt}</dt>
               <dd className="mt-1.5 leading-6 text-zinc-600">{dd}</dd>
             </div>
           ))}
         </dl>
-        <div className="mt-10 flex flex-col items-start gap-3 rounded-2xl bg-violet-700 px-6 py-8 text-white sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-lg font-bold">첫 상담은 무료입니다</p>
-            <p className="mt-1 text-sm text-violet-100">
-              레벨 체크 후 맞춤 수강 플랜을 안내해 드립니다.
-            </p>
+
+        <div className="mt-14 overflow-hidden rounded-3xl bg-violet-700">
+          <div className="flex flex-col gap-6 px-6 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-10">
+            <div>
+              <p className="font-[family-name:var(--font-display)] text-2xl font-semibold text-white">
+                첫 상담은 무료입니다
+              </p>
+              <p className="mt-2 text-sm leading-6 text-violet-100">
+                레벨 체크 후 맞춤 수강 플랜을 안내해 드립니다.
+              </p>
+            </div>
+            <Link
+              href="/consult"
+              className="inline-flex h-12 shrink-0 items-center justify-center rounded-xl bg-white px-6 text-sm font-semibold text-violet-800 transition hover:bg-violet-50"
+            >
+              상담 신청하기
+            </Link>
           </div>
-          <Link
-            href="/consult"
-            className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl bg-white px-5 text-sm font-semibold text-violet-800 transition hover:bg-violet-50"
-          >
-            상담 신청하기
-          </Link>
         </div>
       </section>
     </PublicShell>
