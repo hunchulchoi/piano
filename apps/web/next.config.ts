@@ -24,6 +24,9 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_USE_DB: process.env.NEXT_PUBLIC_USE_DB ?? "",
   },
+  redirects() {
+    return [{ source: "/t", destination: "/today", permanent: false }];
+  },
 };
 
 export default nextConfig;

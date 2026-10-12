@@ -3,6 +3,7 @@
 import { useApp } from "@/lib/app-context";
 import { notifyError } from "@/lib/notify";
 import { LoaderCircle, LogIn } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 
@@ -116,6 +117,14 @@ export default function LoginPage() {
         강사 유나 — yuna / yuna
         <br />
         원장 — director / director
+      </p>
+      <p className="mt-4 flex gap-3 text-xs text-violet-700">
+        <Link href="/" className="underline-offset-2 hover:underline">
+          학원 소개
+        </Link>
+        <Link href="/consult" className="underline-offset-2 hover:underline">
+          상담 신청
+        </Link>
       </p>
     </div>
   );

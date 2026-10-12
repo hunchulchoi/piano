@@ -68,3 +68,14 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

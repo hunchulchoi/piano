@@ -133,7 +133,7 @@ export default function TodayPage() {
       </ul>
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[1fr_300px]">
-        <section className="rounded-2xl bg-white p-4 shadow-sm">
+        <section className="min-w-0 rounded-2xl bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold">내 학생 현황</h2>
             <div className="relative">

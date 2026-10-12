@@ -7,7 +7,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Pianist Are Here",
-  description: "피아노 학원 수강 관리",
+  description: "피아노 학원 소개 · 상담 신청 · 수강 관리",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: "/icon.svg",
